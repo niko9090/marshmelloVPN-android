@@ -5,6 +5,7 @@ import io.github.niko9090.marshmellovpn.core.AccountVault
 import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.ImportKind
 import io.github.niko9090.marshmellovpn.core.ImportSummary
+import io.github.niko9090.marshmellovpn.core.OldRegistration
 import io.github.niko9090.marshmellovpn.core.RdpmConfigFile
 import io.github.niko9090.marshmellovpn.core.ServerUrl
 import io.github.niko9090.marshmellovpn.core.SyncClient
@@ -216,7 +217,8 @@ class Accounts(private val store: Store, private val session: AccountSession) {
 
     /**
      * Cambia account: chiavi nuove e registrazione nel nuovo account; poi, se si riesce, toglie il telefono dal vecchio.
-     * Restituisce un avviso se la vecchia registrazione è rimasta.
+     * Con lo stesso account (per esempio lo stesso file importato di nuovo) e un altro nome del telefono toglie la
+     * registrazione vecchia, che altrimenti resterebbe come dispositivo fantasma. Restituisce un avviso se è rimasta.
      */
     fun changeAccount(req: SignInRequest): String? {
         val old = OldAccount(store.serverUrl, store.serverUrlInside, store.username, store.password(), store.token(), store.profile?.deviceName)
@@ -224,7 +226,9 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         val oldName = old.name ?: return null
         if (old.url.isEmpty()) return null
         if (ServerUrl.normalize(old.url) == ServerUrl.normalize(req.serverUrl) && SyncCrypto.normalizeUser(old.user) == SyncCrypto.normalizeUser(req.username)) {
-            return null
+            // Stesso account: la sessione è già quella nuova (signIn ha salvato il token), niente uscita dall'account.
+            val newName = store.profile?.deviceName ?: req.phoneName.trim()
+            return OldRegistration.removeAfterRename(session, oldName, newName)
         }
         return try {
             val oldSession = AccountSession(old, { oldName })

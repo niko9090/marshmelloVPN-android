@@ -19,6 +19,7 @@ import io.github.niko9090.marshmellovpn.core.TunnelSnapshot
 import io.github.niko9090.marshmellovpn.core.VpnDefaults
 import io.github.niko9090.marshmellovpn.core.VpnEndpointChoice
 import io.github.niko9090.marshmellovpn.core.VpnExit
+import io.github.niko9090.marshmellovpn.core.VpnStop
 import io.github.niko9090.marshmellovpn.core.WireGuardConfig
 import io.github.niko9090.marshmellovpn.data.Store
 import kotlinx.coroutines.CoroutineScope
@@ -84,12 +85,13 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     private var exitJob: Job? = null
     @Volatile private var exitCause: ExitCheckCause? = null
     @Volatile private var exitNotified = false
-    @Volatile private var fastPolling = false
+    /** L'app è davanti: statistiche più spesso, e la VPN spenta da fuori si dice nell'app invece che con la notifica. */
+    @Volatile private var foreground = false
     private var pollJob: Job? = null
     private var networkJob: Job? = null
     private var retryJob: Job? = null
 
-    /** Il tunnel è caduto da solo (riconfigurazione non riuscita): l'Application lo notifica. */
+    /** Il tunnel è caduto da solo (riconfigurazione non riuscita, o spento da fuori con l'app dietro): l'Application lo notifica. */
     @Volatile var onProblem: (String) -> Unit = {}
 
     /** L'uscita da casa non raggiunge Internet: testo da notificare, oppure null per togliere la notifica. */
@@ -99,7 +101,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         override fun getName(): String = VpnDefaults.TUNNEL_NAME
 
         override fun onStateChange(newState: Tunnel.State) {
-            // Spenta da fuori (un'altra VPN, Android): non va riaccesa all'avvio. Durante un cambio di profilo è normale.
+            // Spenta da fuori (un'altra VPN, Android): non va riaccesa all'avvio, e si dice perché. Durante un cambio di
+            // profilo è normale.
             if (newState == Tunnel.State.DOWN && !reconfiguring && _state.value.phase == TunnelPhase.Up) {
                 // Subito dopo un nostro cambio di profilo (con il tunnel già su) non è stato nessuno da fuori: è il servizio
                 // VPN vecchio di GoBackend che si chiude in ritardo e si porta via il tunnel nuovo. Si rimette su, ma non se
@@ -112,12 +115,17 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                     scope.launch { recoverAfterLateClose() }
                     return
                 }
+                // Se il permesso VPN adesso è di un'altra app (Tailscale con «VPN sempre attiva», per esempio), si dice quale
+                // impostazione togliere; il motivo resta anche nella schermata, per chi apre l'app più tardi.
+                val notice = VpnStop.closedFromOutside(permissionLost = !permission, foreground = foreground)
                 store.vpnWanted = false
                 stopPolling()
                 base = null
-                _state.value = TunnelSnapshot()
+                _state.value = TunnelSnapshot(TunnelPhase.Error, error = notice.text)
                 _exit.value = ExitState.Spenta
                 stopExitWatch()
+                _notices.tryEmit(notice.text)
+                if (notice.notify) onProblem(notice.text)
             }
         }
     }
@@ -142,9 +150,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Intent per il permesso VPN di Android, o null se c'è già. */
     fun permissionIntent(): Intent? = VpnService.prepare(context)
 
-    /** Con l'app davanti le statistiche si aggiornano ogni 2 secondi, altrimenti ogni 15. */
-    fun setFastPolling(fast: Boolean) {
-        fastPolling = fast
+    /** L'app è davanti (o no): con l'app davanti le statistiche si aggiornano ogni 2 secondi, altrimenti ogni 15. */
+    fun setForeground(front: Boolean) {
+        foreground = front
     }
 
     /** Accende il tunnel con il profilo salvato. Restituisce null se va, altrimenti il motivo in italiano. */
@@ -167,7 +175,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             return fail("Il telefono non è ancora registrato nella VPN.")
         }
         if (VpnService.prepare(context) != null) {
-            return fail("Serve il permesso VPN di Android: apri marshmelloVPN e premi «Collega».")
+            return fail(VpnStop.PERMISSION_NEEDED)
         }
         val config = profile.toConfig(key)
         val problems = config.validate()
@@ -337,7 +345,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         pollJob = scope.launch {
             while (isActive) {
                 poll()
-                delay(if (fastPolling) 2_000 else 15_000)
+                delay(if (foreground) 2_000 else 15_000)
             }
         }
     }

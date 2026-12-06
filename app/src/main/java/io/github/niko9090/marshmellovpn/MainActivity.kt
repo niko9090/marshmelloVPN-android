@@ -23,6 +23,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import io.github.niko9090.marshmellovpn.core.VpnStop
 import io.github.niko9090.marshmellovpn.ui.AppViewModel
 import io.github.niko9090.marshmellovpn.ui.HomeScreen
 import io.github.niko9090.marshmellovpn.ui.ImportConfirmDialog
@@ -46,7 +47,7 @@ class MainActivity : ComponentActivity() {
             override fun onStart(owner: LifecycleOwner) {
                 vm.graph.updates.foreground = true
                 vm.graph.poller.foreground = true
-                vm.graph.tunnel.setFastPolling(true)
+                vm.graph.tunnel.setForeground(true)
                 vm.graph.updates.startPeriodic()
                 vm.graph.poller.refreshNow()
                 vm.syncExitFromStore()
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
             override fun onStop(owner: LifecycleOwner) {
                 vm.graph.updates.foreground = false
                 vm.graph.poller.foreground = false
-                vm.graph.tunnel.setFastPolling(false)
+                vm.graph.tunnel.setForeground(false)
                 vm.graph.updates.stopPeriodic()
             }
         })
@@ -67,7 +68,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val vpnPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                         if (result.resultCode == Activity.RESULT_OK) vm.connect()
-                        else vm.say("Senza il permesso VPN di Android marshmelloVPN non può collegarsi.")
+                        else vm.say(VpnStop.PERMISSION_REFUSED)
                     }
                     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                         if (uri != null) importFrom(uri, external = false)
@@ -76,7 +77,16 @@ class MainActivity : ComponentActivity() {
 
                     val connect = {
                         val ask = vm.graph.tunnel.permissionIntent()
-                        if (ask != null) vpnPermission.launch(ask) else vm.connect()
+                        if (ask == null) {
+                            vm.connect()
+                        } else {
+                            // Su alcuni telefoni, con un'altra VPN sempre attiva, la finestra del permesso non si apre nemmeno.
+                            try {
+                                vpnPermission.launch(ask)
+                            } catch (_: Exception) {
+                                vm.say(VpnStop.PERMISSION_REFUSED)
+                            }
+                        }
                     }
                     val import = {
                         try {
