@@ -451,3 +451,30 @@ Il terzo controllo è in fondo a `docs/revisione.md`. La decisione del coordinat
   - `RdpmConfigFileTest`: avviso nella conferma per un file senza `https://`.
 - Risultati: `gradlew test assembleDebug lintDebug` riuscito, **99 su 99** prove (Debug e Release), lint 0 errori (9
   `GradleDependency`, 1 informazione). APK di debug di 15 708 185 byte. README e CHANGELOG aggiornati.
+
+### Dopo il quarto controllo (N6, N7)
+
+Il quarto controllo è in fondo a `docs/revisione.md`: N1-bis e N5 sistemati, due voci nuove portate da `31a71bd`.
+- **N6 (importante) — Sistemato** come chiesto dal revisore e deciso dal coordinatore. La decisione sta in una funzione
+  pura, `core/ExitWatch.kt`: `ExitWatch.verdict(ok, cause, failures)`.
+  - Prova riuscita → «Attiva», e la notifica si toglie.
+  - Prova non riuscita subito dopo il tocco dell'utente (`ExitCheckCause.User`) → l'uscita si spegne e lo si dice, come
+    prima.
+  - Prova non riuscita dopo un collegamento o un cambio automatico (rete, endpoint, rimedio dei 5 s) → `exitWanted`
+    non si tocca e l'uscita resta applicata. Lo stato dice «Uscita da casa: Internet non raggiungibile, riprovo…». Alla
+    prima volta parte **una** notifica: «L'uscita da casa non raggiunge Internet: controlla la rete (portale del
+    Wi-Fi?)». Le nuove prove arrivano a 15 s, 30 s, 60 s, poi ogni 2 minuti finché l'uscita è voluta.
+
+  Se durante la prova dell'utente arriva un cambio automatico, la prova resta dell'utente (`ExitWatch.mergeCause`). In
+  `TunnelManager` c'è una sola prova alla volta (`startExitCheck`). Uscita spenta, VPN spenta o caduta fermano le prove
+  e tolgono la notifica (`stopExitWatch`).
+- **N7 — Sistemato.** Il rimedio dei 5 s scatta solo dopo un cambio di profilo fatto con il tunnel già su
+  (`switchedAt`, non dopo il primo collegamento), e solo se il permesso VPN è ancora nostro (`VpnService.prepare` dà
+  null; un'altra app VPN lo toglie). Decisione pura: `LateClose.shouldRecover`.
+  - Limite: «Scollega» dalle impostazioni di Android, proprio nei 5 s dopo un cambio, non si distingue (il servizio di
+    GoBackend non ci passa `onRevoke`). Si rimette su una volta sola: dopo, il prossimo spegnimento vale.
+- Prove (scritte prima del codice e viste fallire alla compilazione): `ExitWatchTest`, 6 prove (riuscita, spegnimento
+  solo per l'utente, nuovi tentativi e una sola notifica, prova dell'utente che resta sua, testi, rimedio dei 5 s).
+- Risultati: `gradlew test assembleDebug lintDebug` riuscito, **105 su 105** prove (Debug e Release), lint 0 errori
+  (9 `GradleDependency`, 1 informazione). APK di debug di 15 733 154 byte. README e CHANGELOG aggiornati.
+- Non provato nell'emulatore questa volta: il portale del Wi-Fi e i nuovi tentativi vanno guardati dal vivo.

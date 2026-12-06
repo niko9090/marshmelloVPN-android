@@ -7,7 +7,11 @@ import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
+import io.github.niko9090.marshmellovpn.core.ExitCheckCause
 import io.github.niko9090.marshmellovpn.core.ExitState
+import io.github.niko9090.marshmellovpn.core.ExitVerdict
+import io.github.niko9090.marshmellovpn.core.ExitWatch
+import io.github.niko9090.marshmellovpn.core.LateClose
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.core.TunnelPlan
@@ -21,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,6 +76,14 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Rimedio in corso al tunnel spento dal servizio VPN vecchio (vedi `onStateChange`) e quando è partito l'ultimo. */
     @Volatile private var recovering = false
     @Volatile private var recoveredAt = 0L
+    /** Quando è finito l'ultimo cambio di profilo fatto con il tunnel già su (non il primo collegamento): vedi [LateClose]. */
+    @Volatile private var switchedAt = 0L
+
+    /** La prova dell'uscita in corso (con i suoi nuovi tentativi), chi l'ha chiesta e se la notifica è fuori. */
+    private val exitLock = Any()
+    private var exitJob: Job? = null
+    @Volatile private var exitCause: ExitCheckCause? = null
+    @Volatile private var exitNotified = false
     @Volatile private var fastPolling = false
     private var pollJob: Job? = null
     private var networkJob: Job? = null
@@ -79,16 +92,21 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Il tunnel è caduto da solo (riconfigurazione non riuscita): l'Application lo notifica. */
     @Volatile var onProblem: (String) -> Unit = {}
 
+    /** L'uscita da casa non raggiunge Internet: testo da notificare, oppure null per togliere la notifica. */
+    @Volatile var onExitProblem: (String?) -> Unit = {}
+
     private val tunnel = object : Tunnel {
         override fun getName(): String = VpnDefaults.TUNNEL_NAME
 
         override fun onStateChange(newState: Tunnel.State) {
             // Spenta da fuori (un'altra VPN, Android): non va riaccesa all'avvio. Durante un cambio di profilo è normale.
             if (newState == Tunnel.State.DOWN && !reconfiguring && _state.value.phase == TunnelPhase.Up) {
-                // Subito dopo un cambio di profilo non è stato nessuno da fuori: è il servizio VPN vecchio di GoBackend che
-                // si chiude in ritardo e si porta via il tunnel nuovo. Si rimette su (al massimo una volta ogni 30 s).
+                // Subito dopo un nostro cambio di profilo (con il tunnel già su) non è stato nessuno da fuori: è il servizio
+                // VPN vecchio di GoBackend che si chiude in ritardo e si porta via il tunnel nuovo. Si rimette su, ma non se
+                // il permesso VPN è passato a un'altra app (N7) e al massimo una volta ogni 30 s.
                 val now = System.currentTimeMillis()
-                if (now - appliedAt < LATE_CLOSE_WINDOW_MS && now - recoveredAt > RECOVER_EVERY_MS) {
+                val permission = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
+                if (LateClose.shouldRecover(now - switchedAt, now - recoveredAt, permission)) {
                     recoveredAt = now
                     recovering = true
                     scope.launch { recoverAfterLateClose() }
@@ -99,6 +117,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 base = null
                 _state.value = TunnelSnapshot()
                 _exit.value = ExitState.Spenta
+                stopExitWatch()
             }
         }
     }
@@ -137,7 +156,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         val error = mutex.withLock {
             if (!condition()) null else connectLocked().also { done = it == null }
         }
-        if (done && exitApplied) scope.launch { checkExit() }
+        if (done && exitApplied) startExitCheck(ExitCheckCause.Automatic)
         error
     }
 
@@ -184,6 +203,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         base = null
         _state.value = TunnelSnapshot()
         _exit.value = ExitState.Spenta
+        stopExitWatch()
     }
 
     /** «Uscita da casa»: si ricorda la scelta e, se la VPN è accesa, cambia subito il profilo. */
@@ -191,11 +211,13 @@ class TunnelManager(private val context: Context, private val store: Store, priv
 
     private suspend fun setExitBlocking(on: Boolean) {
         store.exitWanted = on
+        if (!on) stopExitWatch()
         if (!isUp) {
             _exit.value = ExitState.Spenta
             return
         }
-        val error = mutex.withLock { if (base == null) null else reapply(on) }
+        // Solo questa prova (subito dopo il tocco dell'utente) può spegnere l'uscita se Internet non risponde.
+        val error = mutex.withLock { if (base == null) null else reapply(on, ExitCheckCause.User) }
         if (error != null) {
             // GoBackend, se il cambio non riesce, rimette su il profilo di prima: la scelta salvata torna a quello che è
             // davvero applicato (altrimenti interruttore spento con l'uscita ancora attiva, o il contrario).
@@ -254,10 +276,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
      * Rimette su il tunnel fuori da `connect` (rete, endpoint, uscita). Va chiamata col mutex. Se non riesce e il tunnel
      * è rimasto giù, lo stato lo dice e si riprova più tardi: mai «Collegata» con il tunnel spento.
      */
-    private fun reapply(exit: Boolean): String? {
+    private fun reapply(exit: Boolean, cause: ExitCheckCause = ExitCheckCause.Automatic): String? {
         val error = apply(exit) ?: run {
+            switchedAt = System.currentTimeMillis()
             // Con l'uscita il profilo nuovo va riprovato («Sto provando se Internet risponde…» non resta lì per sempre).
-            if (exit) scope.launch { checkExit() }
+            if (exit) startExitCheck(cause)
             return null
         }
         val down = runCatching { backend.getState(tunnel) == Tunnel.State.DOWN }.getOrDefault(true)
@@ -272,6 +295,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         val message = "La VPN si è spenta: $reason"
         _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
         _exit.value = ExitState.Spenta
+        stopExitWatch()
         onProblem(message)
         if (store.vpnWanted) scheduleRetry()
     }
@@ -381,9 +405,79 @@ class TunnelManager(private val context: Context, private val store: Store, priv
 
     // ---------- uscita da casa ----------
 
-    /** Aspetta la risposta del server (al massimo 15 secondi), poi prova Internet passando dal server entro 5 secondi. */
-    private suspend fun checkExit() {
-        _exit.value = ExitState.InVerifica
+    /** Fa partire (o ripartire) la prova dell'uscita; quella in corso si ferma, ma se l'aveva chiesta l'utente resta sua. */
+    private fun startExitCheck(requested: ExitCheckCause) {
+        synchronized(exitLock) {
+            val cause = ExitWatch.mergeCause(exitCause, requested)
+            exitJob?.cancel()
+            exitCause = cause
+            exitJob = scope.launch { watchExit(cause) }
+        }
+    }
+
+    /** Uscita spenta, VPN spenta o caduta: niente più prove e niente notifica. */
+    private fun stopExitWatch() {
+        synchronized(exitLock) {
+            exitJob?.cancel()
+            exitJob = null
+            exitCause = null
+        }
+        clearExitNotification()
+    }
+
+    private fun clearExitNotification() {
+        if (exitNotified) {
+            exitNotified = false
+            onExitProblem(null)
+        }
+    }
+
+    /**
+     * Prova l'uscita e decide con [ExitWatch] (N6 della revisione): riuscita → «Attiva»; dopo il tocco dell'utente una
+     * prova non riuscita la spegne e lo dice; dopo un collegamento o un cambio automatico l'uscita resta applicata, lo
+     * stato dice «riprovo…», una notifica alla prima volta e nuove prove a 15 s, 30 s, 60 s, poi ogni 2 minuti.
+     */
+    private suspend fun watchExit(first: ExitCheckCause) {
+        var cause = first
+        var failures = 0
+        while (true) {
+            if (failures == 0) _exit.value = ExitState.InVerifica
+            val ok = probeAfterHandshake() ?: return
+            if (!currentCoroutineContext().isActive) return
+            when (val verdict = ExitWatch.verdict(ok, cause, failures + 1)) {
+                ExitVerdict.Active -> {
+                    _exit.value = ExitState.Attiva
+                    clearExitNotification()
+                    exitCause = null
+                    return
+                }
+                ExitVerdict.TurnOff -> {
+                    exitCause = null
+                    store.exitWanted = false
+                    mutex.withLock { if (base != null && isUp) reapply(false) }
+                    _exit.value = ExitState.NonDisponibile
+                    clearExitNotification()
+                    _notices.tryEmit(PlanciaText.EXIT_TURNED_OFF)
+                    return
+                }
+                is ExitVerdict.Retry -> {
+                    failures++
+                    cause = ExitCheckCause.Automatic
+                    exitCause = cause
+                    _exit.value = ExitState.NonRaggiungibile
+                    if (verdict.notify && !exitNotified) {
+                        exitNotified = true
+                        onExitProblem(ExitWatch.NOTIFICATION_TEXT)
+                    }
+                    delay(verdict.afterMs)
+                    if (!isUp || !exitApplied || !store.exitWanted) return
+                }
+            }
+        }
+    }
+
+    /** Aspetta la risposta del server (al massimo 15 s), poi prova Internet passando dal server; null se l'uscita non c'è più. */
+    private suspend fun probeAfterHandshake(): Boolean? {
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < 15_000) {
             poll()
@@ -391,16 +485,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             if (hs != null && hs.toEpochMilli() >= handshakeFloor) break
             delay(1_000)
         }
-        if (!isUp || !exitApplied) return
-        val ok = _state.value.lastHandshake != null && probe()
-        if (ok) {
-            _exit.value = ExitState.Attiva
-            return
-        }
-        store.exitWanted = false
-        mutex.withLock { if (base != null && isUp) reapply(false) }
-        _exit.value = ExitState.NonDisponibile
-        _notices.tryEmit(PlanciaText.EXIT_TURNED_OFF)
+        if (!isUp || !exitApplied) return null
+        return _state.value.lastHandshake != null && probe()
     }
 
     private fun probe(): Boolean = try {
@@ -414,10 +500,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         /** Attesa prima di ritentare un cambio di profilo che Android non ha fatto in tempo ad accettare. */
         private const val RETRY_SWITCH_MS = 1_000L
 
-        /** Un tunnel che cade entro questo tempo da un cambio di profilo è stato spento dal servizio VPN vecchio. */
-        private const val LATE_CLOSE_WINDOW_MS = 5_000L
+        /** Attesa prima di rimettere su il tunnel spento dal servizio VPN vecchio (la sua chiusura deve finire). */
         private const val RECOVER_DELAY_MS = 700L
-        private const val RECOVER_EVERY_MS = 30_000L
 
         /** Accensione chiesta da Android (VPN sempre attiva): la gestisce l'Application. */
         fun setAlwaysOnHandler(handler: () -> Unit) {

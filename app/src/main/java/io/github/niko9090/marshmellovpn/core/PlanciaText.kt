@@ -34,7 +34,7 @@ data class TunnelSnapshot(
 enum class VpnState { Spenta, Collegamento, Collegata, NonRaggiungibile, MaiRisposto, Errore, Scollegamento }
 
 /** Lo stato dell'«uscita da casa». */
-enum class ExitState { Spenta, InVerifica, Attiva, NonDisponibile }
+enum class ExitState { Spenta, InVerifica, Attiva, NonDisponibile, NonRaggiungibile }
 
 /** Le scritte della parte alta (la VPN del telefono), come `PlanciaText.cs` di Windows. */
 object PlanciaText {
@@ -113,6 +113,7 @@ object PlanciaText {
         !vpnOn -> "Si attiva quando la VPN è collegata."
         state == ExitState.Attiva -> "Attiva: su Internet esci dalla rete del server (di casa)."
         state == ExitState.NonDisponibile -> "Non disponibile: il server non fa uscire il traffico su Internet. La VPN funziona come prima."
+        state == ExitState.NonRaggiungibile -> "Uscita da casa: Internet non raggiungibile, riprovo…"
         else -> "Sto provando se Internet risponde passando dal server…"
     }
 

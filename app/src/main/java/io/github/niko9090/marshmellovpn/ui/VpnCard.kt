@@ -79,7 +79,8 @@ fun VpnCard(
                     Text(
                         text.ifEmpty { "Tutto il traffico passa dal server: navighi come se fossi a casa." },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (exit == ExitState.NonDisponibile) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (exit == ExitState.NonDisponibile || exit == ExitState.NonRaggiungibile) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Switch(checked = exitWanted, onCheckedChange = onExit, enabled = !busy && exit != ExitState.InVerifica)

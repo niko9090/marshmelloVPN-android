@@ -20,8 +20,9 @@
   se c'è un problema, grigio e addormentato da spenta. Salta quando cambia stato.
 - Indirizzo, ultimo contatto col server, dati ricevuti e inviati, da quanto è accesa.
 - Endpoint di casa o su Internet scelto da solo, e riscelto quando cambia la rete.
-- «Uscita da casa»: tutto il traffico passa dal server. Se passando dal server Internet non risponde, si spegne e lo
-  dice.
+- «Uscita da casa»: tutto il traffico passa dal server. Se appena accesa Internet non risponde passando dal server, si
+  spegne e lo dice. Dopo un collegamento o un cambio di rete resta accesa: se Internet non risponde (portale del Wi-Fi?)
+  lo notifica e riprova finché non torna.
 - «VPN sempre attiva» di Android, riaccensione dopo il riavvio del telefono e riquadro nelle impostazioni rapide. Se la
   VPN cade da sola, lo dice e riprova.
 

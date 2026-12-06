@@ -124,6 +124,19 @@ class Notifications(private val context: Context, private val token: () -> Strin
         )
     }
 
+    /** L'uscita da casa resta accesa ma non raggiunge Internet (N6): una sola notifica, tolta quando torna. */
+    fun exitProblem(text: String) {
+        post(
+            ID_EXIT,
+            base(CH_VPN).setContentTitle("Uscita da casa").setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setOnlyAlertOnce(true)
+                .setContentIntent(activity(Intent.ACTION_MAIN, null, ID_EXIT)),
+        )
+    }
+
+    fun cancelExitProblem() = manager.cancel(ID_EXIT)
+
     fun signInNeeded(reason: String?) {
         val text = (reason ?: "Il server ha rifiutato la password salvata.") + " Apri marshmelloVPN e accedi di nuovo."
         post(
@@ -170,5 +183,6 @@ class Notifications(private val context: Context, private val token: () -> Strin
         private const val ID_VPN = 4
         private const val ID_SIGN_IN = 6
         private const val ID_UPDATE = 7
+        private const val ID_EXIT = 8
     }
 }

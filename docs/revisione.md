@@ -583,3 +583,71 @@ servizi DNS dinamici, dominio del prodotto desktop) dà **0 risultati**. Autori 
   della libreria, ma la fase resta `Up`. Una richiesta `http://` in quel momento passa il controllo come `Tunnel` e,
   senza «VPN sempre attiva con blocco», può uscire dalla rete del momento. Finestra breve.
 - **Correzione:** `tunnelNetworks()` vuoto mentre `reconfiguring` è vero.
+
+---
+
+## Quarto controllo
+
+Data: 6 dicembre 2026. Ultimo controllo prima della pubblicazione, in sola lettura e senza compilare, dei commit
+`31a71bd` (cambio dell'uscita da casa, trovato nell'emulatore) e `51a872d` (N1-bis e N5). Le righe qui sotto sono
+quelle di `51a872d`.
+
+**Esito: da sistemare prima di pubblicare (1 importante nuovo, in `31a71bd`).** N1-bis e N5 sono sistemati.
+
+### N1-bis e N5
+
+| Voce | Esito | Prove |
+|---|---|---|
+| N1-bis | **Sistemato** | Tolta la strada `Lan`: `CleartextPolicy.kt:26-31` dà `Tunnel` solo con la VPN su e l'IP dentro le reti del profilo applicato, altrimenti `Blocked`. `SyncClient.kt:259` ferma ogni `http://` che non è `Tunnel`; `SyncClient.kt:38` (`https` = via libera). Il nuovo accesso automatico parte solo con `https` o `Tunnel` (`AccountSession.kt:106`) e non chiede più la password a mano fuori dal tunnel. Accesso, registrazione e nuovo accesso a mano vogliono `https` (`Accounts.kt:64,128`; `ServerUrl.kt:59-63`). L'interno `http://` si usa solo come ripiego dentro il tunnel (`SyncClient.kt:64-67`). L'importazione preferisce l'`https` del file (`Accounts.kt:192-193`) e la conferma avvisa se manca (`ImportSummary.kt:47-52`). Fuori dal tunnel nessuna strada manda token, segreto o password. |
+| N5 | **Sistemato** | `TunnelManager.kt:117-121`: nessuna rete del tunnel mentre `reconfiguring` o `recovering`, quindi niente `http://` in quei momenti. |
+
+C2 regge ancora: un solo riferimento, nessuno stash, 211 oggetti raggiungibili = 211 totali. La stessa ricerca su tutti
+gli oggetti dà **0 risultati**; autori e committer con indirizzi `users.noreply.github.com`.
+
+### `31a71bd`: cose controllate e a posto
+
+- **«Scollega» contro il rimedio dei 5 s: a posto.** Con «Scollega» dall'app o dal riquadro rapido
+  (`VpnTileService.kt:68`), `disconnectLocked` (`TunnelManager.kt:170-187`) lavora sotto il mutex con
+  `reconfiguring = true` e poi azzera `base` e la fase. Il rimedio riaccende solo sotto lo stesso mutex e solo se
+  `base != null && isUp` (`TunnelManager.kt:215`). Un DOWN arrivato dopo lo spegnimento si ignora perché la fase non è
+  più `Up` (`:87`). In ogni ordine possibile lo stato finale resta spento e `vpnWanted` resta falso.
+- **Nessun ciclo senza fine.**
+  - Il secondo tentativo dopo `UNABLE_TO_START_VPN` è uno solo (`:229-237`).
+  - Il rimedio scatta al massimo una volta ogni 30 s (`:91`); una seconda caduta nella finestra va nel ramo «spenta da
+    fuori».
+  - I nuovi tentativi sono quattro (`:285-294`) e la prova dell'uscita dura al massimo 15 + 5 s.
+  - Nessun lavoro che resta appeso: le coroutine sono brevi e limitate.
+- **VPN sempre attiva: a posto.** Il gestore non accende niente mentre la fase è `Up`, cioè anche durante il rimedio
+  (`MarshmelloApp.kt:73`).
+- **Ritorno all'uscita applicata: a posto.** Se il cambio non riesce col tunnel su, la scelta salvata torna a quella
+  applicata (`:199-204`); il `ViewModel` la rilegge.
+
+### Problemi nuovi
+
+#### N6 (importante). Dopo un cambio automatico di profilo l'uscita da casa può spegnersi per sempre, e con l'app dietro senza dirlo
+
+- **Dove:** `TunnelManager.kt:257-262` (ogni `reapply` riuscito con l'uscita lancia `checkExit`); `:385-404` (se non
+  arriva un handshake entro 15 s o la prova non risponde: `store.exitWanted = false`, profilo senza uscita, solo un
+  avviso in `_notices`); `AppViewModel.kt:108` (gli avvisi diventano solo un messaggio nell'app aperta: con l'app dietro
+  non li vede nessuno).
+- **Cosa:** prima di `31a71bd` la prova si faceva solo quando l'utente accendeva l'uscita o collegava la VPN. Ora parte
+  anche dopo ogni cambio automatico: cambio dell'endpoint per mancanza di risposta (`:352-359`), cambio fra rete di
+  casa e Internet (`:373-376`), rimedio dei 5 s. Il caso tipico è un bar con il Wi-Fi a «portale di accesso»: niente
+  handshake per 20 s, cambio dell'endpoint, prova fallita, uscita spenta e scelta dimenticata. Dopo l'accesso al portale
+  il traffico del telefono esce dal Wi-Fi del bar, mentre l'utente crede di uscire da casa. Lo stesso succede per un
+  attimo di rete debole. Nessuna notifica, se l'app è dietro.
+- **Correzione:** dopo un cambio **automatico** una prova fallita non tocca `exitWanted`. Lo stato diventa
+  «Non disponibile» e l'uscita resta applicata (meglio senza Internet che in chiaro senza saperlo). Si riprova al giro
+  dopo o al prossimo cambio, con una notifica se l'app è dietro. Spegnere l'uscita (e dirlo) resta solo per la prova
+  fatta subito dopo che l'utente l'ha accesa, come dice il progetto.
+
+#### N7 (minore). Il rimedio dei 5 s scambia uno spegnimento di sistema per la chiusura in ritardo
+
+- **Dove:** `TunnelManager.kt:90-96`.
+- **Cosa:** un DOWN entro 5 s da **qualsiasi** `apply` riaccende il tunnel una volta. `appliedAt` si aggiorna anche
+  dopo il collegamento e dopo i cambi automatici di rete e di endpoint. Se proprio in quei 5 s l'utente spegne la VPN
+  dalle impostazioni di Android, o un'altra app VPN prende il posto, il tunnel si riaccende una volta. Nel secondo caso
+  il tentativo fallisce per il permesso, e restano una notifica «La VPN si è spenta» e quattro tentativi inutili. Con
+  «Scollega» dall'app o dal riquadro non succede.
+- **Correzione:** prima del rimedio controllare `VpnService.prepare(context) == null`, e far scattare il rimedio solo
+  dopo un cambio di profilo con il tunnel già su (non dopo il primo collegamento).

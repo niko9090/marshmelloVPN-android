@@ -52,8 +52,11 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
 - Indirizzo VPN, ultimo contatto col server, dati ricevuti e inviati, da quanto è accesa.
 - Sceglie da sola l'endpoint: quello di casa se il telefono è nella stessa rete del server, altrimenti quello su
   Internet; lo risceglie quando cambia la rete e prova l'altro se il server non risponde entro 20 secondi.
-- **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. marshmelloVPN prova subito che
-  Internet risponda passando dal server; se non risponde la spegne e lo dice.
+- **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. Quando la accendi, marshmelloVPN
+  prova subito che Internet risponda passando dal server; se non risponde la spegne e lo dice. Dopo un collegamento o
+  un cambio di rete invece non si spegne mai da sola (il traffico non esce dal Wi-Fi del momento senza che tu lo sappia):
+  se Internet non risponde, per esempio per il portale di accesso del Wi-Fi di un bar, dice «Internet non
+  raggiungibile, riprovo…», manda una notifica e riprova finché non torna.
 - Funziona con «VPN sempre attiva» di Android, si riaccende dopo il riavvio del telefono se era accesa e ha il riquadro
   nelle impostazioni rapide.
 

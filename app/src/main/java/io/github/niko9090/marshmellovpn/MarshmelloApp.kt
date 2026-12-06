@@ -68,6 +68,7 @@ class AppGraph(app: Application) {
         SyncClient.cleartextRoute = { host -> CleartextPolicy.route(host, tunnel.isUp, tunnel.tunnelNetworks()) }
         notifications.createChannels()
         tunnel.onProblem = { notifications.vpnProblem(it) }
+        tunnel.onExitProblem = { text -> if (text != null) notifications.exitProblem(text) else notifications.cancelExitProblem() }
         networks.start()
         poller.start(scope)
         // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.
