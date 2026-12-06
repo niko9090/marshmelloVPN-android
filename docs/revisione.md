@@ -1,0 +1,447 @@
+# Revisione di marshmelloVPN per Android 1.0.0
+
+Data: 6 dicembre 2026. Revisione in sola lettura del ramo `main` (5 commit), senza compilare e senza telefono.
+Riferimenti confrontati: client Windows (`src/MarshmelloVpn.Core`) e server rdpm-sync (`VpnEndpoints.cs`,
+`VpnFiles.cs`, `SyncApp.cs`, `ClientConfigExport.cs`, `WireGuardPeers.cs`). Le righe indicate sono quelle del commit
+`68f417a`.
+
+Riepilogo: **2 critici, 8 importanti, 20 minori.** Nessun crash certo al primo avvio: manifesto, VpnService,
+permessi e PBKDF2 fuori dal thread principale sono a posto (vedi «Verificato e a posto» in fondo).
+
+---
+
+## Critici (da sistemare prima di pubblicare)
+
+### C1. Un file aperto da fuori sostituisce in silenzio account e profilo VPN, e la VPN si riaccende con quello nuovo
+
+- `MainActivity.kt:111` (`ACTION_VIEW -> importFrom(it)`), `MainActivity.kt:118-131`
+- `AppViewModel.kt:128-146` e `AppViewModel.kt:148-161` (`afterAccountChange`: con la VPN accesa fa
+  `disconnect` + `connect` col profilo nuovo, righe 156-159)
+- `Accounts.kt:73-91` (`.conf`: salva subito chiave privata e profilo `manual`), `Accounts.kt:92-110` (`.rdpmconfig`
+  con account: accesso e registrazione su un server qualsiasi)
+- `AndroidManifest.xml:39-77` (activity esportata con filtri VIEW per `content`/`file`, `*/*`, `octet-stream`)
+
+**Cosa non va.** `MainActivity` è esportata e accetta `ACTION_VIEW` da chiunque. Il file viene letto e importato
+subito, senza nessuna domanda all'utente, anche quando il telefono è già configurato e ha già il permesso VPN di
+Android:
+- un `.conf` WireGuard sostituisce chiave privata e profilo. `validate()` accetta `AllowedIPs = 0.0.0.0/0` e un DNS
+  qualsiasi;
+- un `.rdpmconfig` con `account` fa accesso e registrazione sul server scritto nel file. Il `VpnGrant` di quel server
+  (endpoint, `allowedIPs`, `dns`) diventa il profilo.
+
+Se la VPN era accesa, `afterAccountChange` la riaccende subito col profilo nuovo.
+
+**Perché è grave.** Un'app senza nessun permesso può fare `startActivity` verso `MainActivity` con
+`ACTION_VIEW` e un proprio `content://` (con `FLAG_GRANT_READ_URI_PERMISSION`). Lo stesso succede se l'utente tocca
+un allegato o un download preparato ad arte. In tutti e due i casi tutto il traffico IPv4 e il DNS del telefono passano
+dal server WireGuard di chi ha preparato il file.
+
+È un «vice confuso»: si sfrutta il consenso VPN già dato a marshmelloVPN e si salta la finestra di consenso di Android
+che un'app malevola dovrebbe chiedere da sé. La vecchia registrazione resta sul server.
+
+**Come sistemare.**
+1. Separare la lettura dall'applicazione. `RdpmConfigFile.parse` è pura: con il risultato mostrare una finestra di
+   conferma prima di toccare `Store`. La finestra dice:
+   - server e account;
+   - endpoint;
+   - le reti (con un avviso esplicito se c'è una rete `/0`: «tutto il traffico del telefono passerà da questo
+     server»);
+   - il DNS;
+   - «sostituisce l'account attuale «X»».
+2. La conferma è obbligatoria almeno quando `setupDone` è vero o quando il file arriva da un intent esterno. Va bene
+   anche per l'importazione dal menu.
+3. Non riaccendere la VPN da soli dopo un'importazione da fuori: lasciare la VPN spenta e far premere «Collega».
+4. Togliere lo schema `file` dai filtri VIEW (vedi M1) e rifiutare gli `Uri` `file://` in `importFrom`.
+
+### C2. Dati personali nei documenti e nella storia git
+
+- `docs/progetto.md:16`, `:33`, `:106`: percorsi locali di Windows con il nome utente del PC; `:9` (marca del NAS di
+  casa); `:119` (nome di un altro progetto privato).
+- `docs/rapporto-costruzione.md:3`, `:129`, `:137`: stessi percorsi con il nome utente, cartella dei JDK.
+- Gli autori dei commit usano l'indirizzo `noreply` di GitHub: va bene.
+
+**Perché è critico.** Il repository sarà pubblico e questi file sono già in tre commit (`4ba59cd`/`68f417a`).
+Cancellarli o ripulirli con un commit nuovo non basta: dopo il primo push restano nella storia per sempre.
+
+**Come sistemare.** Prima del primo push:
+1. togliere i due documenti dal repository pubblico, oppure riscriverli senza percorsi, nomi utente, marca del NAS e
+   nomi di altri progetti;
+2. riscrivere la storia, visto che non c'è ancora un remoto. Per esempio `git filter-repo --path docs/progetto.md
+   --path docs/rapporto-costruzione.md --invert-paths`, oppure un unico commit iniziale nuovo;
+3. ricontrollare con `git log -p | grep -i` le stesse parole.
+
+Questo file (`revisione.md`) è scritto senza percorsi personali.
+
+---
+
+## Importanti
+
+### I1. `password_changed` del server non è gestito: niente «Accedi di nuovo…» dopo un cambio di password
+
+- `AccountSession.kt:53-71`: ci si ferma solo su `invalid_credentials` (riga 63); ogni altro errore del login risale.
+- Server `SyncApp.cs:163`: con la password precedente il login risponde `401 password_changed`. È voluto: «un PC
+  rimasto con la password vecchia riprova di continuo», senza contarlo come tentativo sbagliato. Arriva con la versione
+  1.2.0 del server (cambio password e password provvisoria dal web).
+- `Poller.kt:82-85` → `Dashboard.kt:98-99`: si mostra «rifai l'accesso con «Accedi…»», ma
+  `onSignInRequired` non viene chiamato. Quindi:
+  - `signInNeeded` resta falso: niente scheda «Accedi di nuovo…» e niente notifica;
+  - il pulsante «Accedi…» compare solo per `NotSignedIn` (`HomeScreen.kt:231`).
+
+  L'utente resta bloccato: può uscirne solo con «Cambia account…», che rigenera le chiavi. Il README (`README.md:66`)
+  promette invece «se la password è cambiata, la chiede».
+
+**Come sistemare.** In `renew` trattare `password_changed` come `invalid_credentials`: `saveToken(null)`,
+`onSignInRequired()`, `SignInRequiredException` con il messaggio del server. Aggiungere una prova in
+`SyncClientTest`.
+
+### I2. Nome del telefono già usato nell'account: il server sostituisce la chiave dell'altro dispositivo
+
+- `Accounts.kt:42-60` (`signIn` → `requestVpnDevice` con chiavi nuove), `Accounts.kt:123-125` (`changeAccount`).
+- Server `VpnEndpoints.cs:151`: «Stesso nome, chiave nuova (PC reinstallato): stesso indirizzo, chiave sostituita»
+  → 200 con l'indirizzo del dispositivo esistente.
+
+**Perché.** Il nome proposto è il modello del telefono (`Build.MODEL`: «Pixel 8», «SM-S921B»). Due persone della
+famiglia con lo stesso modello nello stesso account: il secondo telefono si prende in silenzio indirizzo e posto del
+primo, e il primo perde la VPN senza capire perché. Lo stesso succede se in «Cambia account…» il nome coincide con
+quello di un PC.
+
+Su Windows il nome è quello del PC, unico nella rete; sul telefono no.
+
+**Come sistemare.** Prima di `POST /v1/vpn/devices` chiamare `GET /v1/vpn/devices` (c'è già `listDevices`). Se il
+nome esiste e non è di questo telefono (cioè non è il nome salvato nel profilo con lo stesso server e account):
+- proporre un nome libero («Pixel 8 (2)»);
+- oppure chiedere «Sostituire «X» (10.66.0.7)? Quel dispositivo perderà la VPN».
+
+### I3. Traffico in chiaro bloccato: `urlInterno` (`http://10.66.0.1:8787`) e gli indirizzi IP scritti a mano non funzionano mai
+
+- `AndroidManifest.xml:27-37`: manca `android:networkSecurityConfig`. Con target 35 il traffico HTTP in chiaro è
+  vietato e OkHttp lancia `UnknownServiceException: CLEARTEXT communication … not permitted`, che diventa
+  «Il server di sincronizzazione non è raggiungibile».
+- Server `ClientConfigExport.cs:48`: ogni `.rdpmconfig` esportato contiene `urlInterno = http://10.66.0.1:8787`.
+  `RdpmConfigFile.kt:57-60` lo prova come seconda scelta.
+- `ServerUrl.kt:18`: per un IP o un nome locale scritto senza schema si aggiunge `http://`. Chi scrive l'IP del NAS
+  riceve «server non raggiungibile» invece di un messaggio chiaro.
+
+**Perché conta.** L'indirizzo interno serve proprio quando quello pubblico non risponde: dalla rete di casa senza
+NAT loopback, o con «Uscita da casa» accesa, quando l'HTTPS verso il nome pubblico passa dal tunnel e deve rientrare
+dal router di casa. Oggi quella seconda scelta fallisce sempre.
+
+**Come sistemare.**
+1. `res/xml/network_security_config.xml` con `<domain-config cleartextTrafficPermitted="true">` solo per
+   `10.66.0.1`, e niente in chiaro altrove.
+2. Per gli altri `http://` un messaggio esplicito («usa https://» oppure «l'indirizzo interno funziona solo con la
+   VPN collegata»).
+3. Facoltativo, più avanti: con la VPN collegata e il pubblico che non risponde, riprovare la chiamata su
+   `http://10.66.0.1:8787` (il tunnel WireGuard la cifra già).
+
+### I4. Conferma dell'aggiornamento lanciata da un ricevitore: con l'app in background Android la blocca e la striscia resta ferma
+
+- `InstallResultReceiver.kt:16-29`: `context.startActivity(confirm)` su `STATUS_PENDING_USER_ACTION`.
+- `UpdateManager.kt:221` e `:228`: la striscia diventa `Working(CONFIRM_TEXT)`.
+- `UpdateManager.kt:91-93`: `dismiss()` ignora `Working`.
+- `UpdateManager.kt:66-72`: `onStart()` (solo in `MainActivity.onCreate`) cancella `updatingTo` e la cache.
+
+**Perché.** Da Android 10 un'app in background non può aprire activity: il sistema scarta la richiesta in silenzio,
+senza eccezione. Lo scaricamento parte da solo all'apertura dell'app (controllo ogni 6 ore). Se l'utente esce prima
+della fine, la finestra di installazione non compare mai.
+
+Con la VPN accesa il processo resta vivo per giorni: la striscia mostra «Conferma l'installazione nella finestra di
+Android…» senza pulsanti né «Chiudi» fino al controllo successivo, e la sessione di PackageInstaller resta appesa.
+
+**Come sistemare.** Su `STATUS_PENDING_USER_ACTION` salvare l'intent in `UpdateManager`:
+- uno stato `UpdateUi.NeedsConfirmation(intent)` con il pulsante «Installa», che lo lancia dall'activity in primo
+  piano;
+- se l'app non è davanti, anche una notifica sul canale «Aggiornamenti» con un `PendingIntent` che apre l'app e mostra
+  il pulsante.
+
+Rendere chiudibile anche lo stato di conferma.
+
+### I5. Telefono rinominato o tolto da un altro PC: file e testi smettono di funzionare senza dirlo
+
+- `Transfers.kt:45`: `X-Device-Name` = `profile.deviceName` salvato.
+- `Poller.kt:89-92`: gli errori di `transfers.check()` sono ingoiati.
+- Server `VpnFiles.cs:63-75`: un nome che non è nell'account → `400 device_unknown`.
+
+**Perché.** «Rinomina…» e «Togli dalla rete…» si possono fare dalla plancia di un PC Windows sul telefono, che è un
+dispositivo dell'account. Dopo un rinomina il telefono continua a mandare il nome vecchio:
+- nessun file o testo in arrivo, mai;
+- «Invia» risponde con l'errore del server;
+- «Rinomina il telefono…» dà `not_found`.
+
+Dopo una rimozione il tunnel non fa più handshake e la VPN dice solo «il server non risponde».
+
+**Come sistemare.**
+- Nel giro del `Poller`, se c'è la riga con l'indirizzo del telefono (`PlanciaModel.isThisDevice`), dello stesso
+  account, e il nome è diverso da quello salvato, aggiornare `profile.deviceName`.
+- Se l'indirizzo del telefono non è più nell'elenco, mostrare «Il telefono è stato tolto dalla rete: registralo di
+  nuovo» (scheda + azione).
+- Non ingoiare `device_unknown`: farlo vedere.
+
+### I6. Errori della riconfigurazione automatica ignorati: la VPN può dire «Collegata» col tunnel spento
+
+- `TunnelManager.kt:236` (cambio di endpoint dopo 20 s) e `TunnelManager.kt:254` (cambio di rete): il valore di
+  ritorno di `apply()` viene scartato.
+- `TunnelManager.kt:76`: durante `reconfiguring` ogni `onStateChange(DOWN)` è ignorato.
+- `TunnelManager.kt:156-160`: in «Uscita da casa» c'è solo un avviso.
+
+**Perché.** `GoBackend.setState(UP, nuovo)` prima spegne il tunnel vecchio e poi accende il nuovo. Se l'accensione
+fallisce (DNS dell'endpoint che non risponde in 10 s, `UNABLE_TO_START_VPN`, servizio fermato a metà mentre l'app è
+in background), il tunnel resta spento anche se `GoBackend` prova a rimettere il vecchio, e quel tentativo può fallire
+allo stesso modo. Lo stato dell'app resta `Up`:
+- statistiche vuote;
+- riquadro rapido «Collegata»;
+- nessun tentativo di riaccensione se il profilo non ha `lanEndpoint`.
+
+**Come sistemare.**
+- Se `apply()` restituisce un errore fuori da `connect`, controllare `backend.getState(tunnel)`. Se è `DOWN`, mettere
+  `TunnelPhase.Error` col motivo e (se `vpnWanted`) riprovare più tardi o mandare `notifications.vpnProblem`.
+- Lo stesso controllo, `getState == DOWN` con fase `Up`, va anche in `poll()`, come rete di sicurezza.
+
+### I7. Statistiche lette senza lucchetto: possibile crash nativo della libreria WireGuard
+
+- `TunnelManager.kt:216-222`: `backend.getStatistics(tunnel)` gira ogni 2 s (ogni secondo in `checkExit`) fuori dal
+  `mutex`, mentre `apply()` (`TunnelManager.kt:165-184`) può essere in corso su un altro thread per un cambio di rete,
+  di endpoint o di uscita.
+
+**Perché.** Nel codice Go della libreria (`api-android.go`) la mappa `tunnelHandles` è letta da `wgGetConfig` e
+scritta da `wgTurnOn`/`wgTurnOff` senza lucchetti. Un accesso concorrente può far fermare il runtime Go con «concurrent
+map read and map write»: è un abort, non un'eccezione. Muore tutto il processo e con lui il tunnel. È raro, ma la
+correzione costa tre righe.
+
+**Come sistemare.** In `poll()` leggere le statistiche dentro il mutex. Per non aspettare durante una
+riconfigurazione va bene `if (!mutex.tryLock()) return; try { … } finally { mutex.unlock() }`.
+
+### I8. Doppia chiave nel `LazyColumn` della scelta del PC: crash quando si condivide
+
+- `Dialogs.kt:137`: `items(rows, key = { it.device })`.
+- `HomeScreen.kt:270`: i PC proposti sono tutti quelli con `sendBlockReason == null`, cioè quelli del proprio account
+  **più** quelli senza proprietario.
+- Server `VpnEndpoints.cs:315-327` (`OverviewAsync`): i peer messi a mano in `wg0.conf` arrivano con `owner = ""`.
+  Il nome è l'etichetta `# PC:` oppure l'indirizzo.
+
+**Perché.** Basta un peer a mano con lo stesso nome di un PC dell'account (tipico dopo il passaggio di un PC dal
+profilo manuale alla registrazione automatica) perché Compose lanci `IllegalArgumentException: Key … was already
+used` appena si apre «A quale PC mando…».
+
+**Come sistemare.**
+- Chiave `it.device + "|" + it.address`, come in `HomeScreen.kt:237`.
+- Escludere dalla scelta anche i PC senza proprietario: il server li rifiuta comunque con `recipient_not_found`.
+
+---
+
+## Minori
+
+### M1. (Dubbio del costruttore a) Filtro VIEW per `application/octet-stream`
+
+`AndroidManifest.xml:56-65`. Con `octet-stream` (e `application/json`) marshmelloVPN compare fra le app proposte per
+qualsiasi file binario o JSON. Se l'utente sceglie «Sempre», da lì in poi tutti quei file si aprono nell'app.
+`BROWSABLE` non serve per `content`/`file`, e lo schema `file` permette ad altre app di far leggere file privati di
+marshmelloVPN (vedi M3).
+
+**Decisione.**
+1. Togliere `BROWSABLE` e lo schema `file` sempre.
+2. Tenere `application/x-rdpmconfig` e il filtro `*/*` con `pathPattern`.
+3. `octet-stream` è accettabile solo dopo la conferma di C1, perché serve agli allegati di posta senza tipo
+   riconosciuto. Senza C1 va tolto.
+4. `application/json` si può togliere: il selettore «Importa file di configurazione» copre tutto il resto.
+
+### M2. (Dubbio del costruttore b) File in arrivo controllati solo col processo vivo
+
+`Poller.kt:47-54`. Con la VPN accesa il processo resta vivo, quindi il caso scoperto è «VPN spenta e app chiusa».
+
+**Decisione.** Accettabile per la 1.0, ma va scritto nel README («con la VPN spenta i file e i testi arrivano quando
+riapri l'app»). In seguito si può aggiungere un controllo `WorkManager` periodico (15 min, con rete) solo per
+`transfers.check()`.
+
+### M3. Superficie esportata di `MainActivity`
+
+`MainActivity.kt:98-116`, `Transfers.kt:137`.
+
+**Cosa non va.**
+- `ACTION_SEND` con un `file://` verso i file privati dell'app (per esempio `shared_prefs/marshmellovpn.xml`) viene
+  letto e, se l'utente sceglie un PC, inviato. Contiene segreti cifrati, server, utente e PC conosciuti.
+- Le azioni delle notifiche (`ACCETTA_FILE`, `MOSTRA_TESTO`, `MOSTRA_FILE`) passano dalla stessa activity esportata:
+  un'altra app può far accettare un file in attesa (serve l'id, che è difficile da indovinare).
+
+**Come sistemare.**
+- Rifiutare gli `Uri` con schema `file` in SEND e VIEW.
+- Far passare le azioni delle notifiche da un ricevitore non esportato, oppure da un `activity-alias` non esportato
+  per i `PendingIntent`.
+
+### M4. Eccezioni che possono uscire dalle coroutine senza gestore
+
+- `BootReceiver.kt:21-27` e `VpnTileService.kt:67`, `:74-76`: c'è `finally` ma non `catch`.
+- `MarshmelloApp.kt:27`: `SupervisorJob` senza `CoroutineExceptionHandler`.
+- `PeerClient.kt:46`: `DatagramSocket()` fuori da `try` → `Waker.wake` → `AppViewModel.wake`.
+
+Oggi `connect()` non lancia quasi mai, ma un'eccezione imprevista (Keystore, `VpnService.prepare`, socket) in
+`viewModelScope` o in uno scope senza gestore chiude l'app.
+
+**Come sistemare.** Un `CoroutineExceptionHandler` nello scope di `AppGraph`, `try/catch` nei ricevitori e nel
+riquadro, e `runCatching` attorno a `sendMagicLocally`.
+
+### M5. Riaccensione all'avvio senza rete
+
+`BootReceiver.kt:16-28`. `BOOT_COMPLETED` arriva spesso prima che Wi-Fi o rete mobile siano pronti. `GoBackend`
+riprova il DNS dell'endpoint per circa 10 s, poi `DNS_RESOLUTION_FAILURE`: la VPN resta spenta con la notifica e non ci
+sono altri tentativi.
+
+**Come sistemare.** Da verificare sul telefono. Se succede: aspettare una rete con `LocalNetworks` o un
+`NetworkCallback`, oppure ritentare con `WorkManager` con vincolo di rete.
+
+### M6. Il riquadro rapido annulla il proprio lavoro
+
+`VpnTileService.kt:22`, `:39-42`, `:74-76`. `scope.cancel()` in `onDestroy` può annullare la coroutine di
+`connect()` dopo il tocco. La notifica d'errore si perde perché `withContext` lancia `CancellationException` al
+ritorno.
+
+**Come sistemare.** Usare `graph.scope`.
+
+### M7. Cambio di endpoint dopo 20 s: tempi e keepalive
+
+`TunnelManager.kt:173`, `:231-232`. `appliedAt` si prende dopo `setState`. Un handshake molto veloce in LAN (meno di
+un millisecondo dopo `wgTurnOn`) può risultare «più vecchio» di `appliedAt`, e dopo 20 s si cambia endpoint senza
+motivo. Con un `.conf` senza `PersistentKeepalive` e senza traffico non c'è mai handshake: l'endpoint si alterna ogni
+20 s, e ogni volta il tunnel si spegne e si riaccende.
+
+**Come sistemare.**
+- Prendere il tempo prima di `setState`, oppure usare `hs < appliedAt - 1_000` come già fa `checkExit`.
+- Cambiare endpoint per mancanza di handshake solo se `persistentKeepalive > 0`.
+
+### M8. VPN spenta dalle impostazioni di Android: `vpnWanted` resta vero
+
+`TunnelManager.kt:74-81`. Se l'utente revoca la VPN da Android o accende un'altra VPN, all'avvio successivo del
+telefono marshmelloVPN si riaccende.
+
+**Come sistemare.** Su `DOWN` non chiesto, quando non è in corso una riconfigurazione, mettere `vpnWanted = false`.
+
+### M9. Aggiornamento senza conferma: manca il permesso
+
+`UpdateManager.kt:206`. Senza `<uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>`
+(livello normale, da API 31) `USER_ACTION_NOT_REQUIRED` viene ignorato: serve sempre la conferma.
+
+**Come sistemare.** Aggiungerlo al manifesto. Facoltativo: `followSslRedirects(false)` nell'OkHttp degli
+aggiornamenti. Oggi il traffico in chiaro è già vietato dal sistema e l'impronta SHA-256 protegge comunque.
+
+### M10. Keystore sul thread principale
+
+`Store.kt:77-80`: `setupComplete` decifra la chiave privata. Si chiama da `AppViewModel.kt:49`, da
+`BootReceiver.kt:19`, da `VpnTileService.kt:70` e a ogni `afterAccountChange`. Ogni chiamata è una richiesta al
+Keystore (decine di millisecondi): non è un crash, ma con StrictMode attivo verrebbe segnalata.
+
+**Come sistemare.** Un flag in chiaro «chiave presente» per `setupComplete`; decifrare solo dove serve la chiave.
+
+### M11. Bordo a bordo su Android 15: il primo avvio va sotto le barre di sistema
+
+`SetupScreen.kt:80`. C'è `imePadding()` ma non `safeDrawingPadding()` o `systemBarsPadding()`. Con target 35 il
+bordo a bordo è obbligatorio: il marshmallow va sotto la barra di stato e l'ultima riga sotto la barra di
+navigazione. `HomeScreen` usa `Scaffold` e va bene.
+
+### M12. API tipizzate dei `Parcelable` su Android 13
+
+`MainActivity.kt:133-145`, `InstallResultReceiver.kt:17-22`. Usare `IntentCompat.getParcelableExtra` e
+`getParcelableArrayListExtra` di `core-ktx`: evitano un bug noto della versione tipizzata su API 33.
+
+### M13. `ActivityNotFoundException` non gestite
+
+- `RemoteDesktop.kt:47-49`: ripiego `https://` senza `try`.
+- `HomeScreen.kt:157`: impostazioni «installa app sconosciute».
+- `importFile.launch` e `pickFiles.launch`, su dispositivi senza DocumentsUI.
+
+Sono rare, ma chiudono l'app. Basta un `try/catch` con un messaggio.
+
+### M14. Desktop remoto: indirizzo non controllato
+
+`RemoteDesktop.kt:19`, `:30`. L'indirizzo arriva dal server e finisce nell'URI `rdp://` e nel file `.rdp`. Con una
+`&` o un a capo si potrebbero aggiungere parametri RDP (per esempio `drivestoredirect`). Il server è fidato, ma basta
+controllare `IpText.isIpv4(address)` prima di costruire l'URI o il file.
+
+### M15. Appunti: testi che possono essere password
+
+`HomeScreen.kt:118`, `NotificationActionReceiver.kt:24`. Da Android 13 marcare il `ClipData` con
+`ClipDescription.EXTRA_IS_SENSITIVE`: così Android non mostra l'anteprima del testo copiato.
+
+### M16. Invio di file grandi
+
+- `SyncClient.kt:163-167`: oltre il limite del server (100 MB di predefinito) Kestrel risponde 413 subito. OkHttp sta
+  ancora scrivendo e riceve un errore di scrittura: l'utente legge «Il server non risponde» invece di «troppo grande».
+  Rimedio: intestazione `Expect: 100-continue`, che OkHttp e Kestrel supportano.
+- `Transfers.kt:139-146`: quando il fornitore non dice la dimensione, il file viene copiato nella cache senza limite.
+  Rimedio: fermarsi oltre una soglia.
+
+### M17. Nome del file tagliato a 150 caratteri
+
+`PlanciaModel.kt:139-146`. Il taglio avviene dopo `trimEnd('.', ' ')`, quindi il nome può finire con «.» o con uno
+spazio, che il server rifiuta (`invalid_file_name`). Può anche spezzare una coppia surrogata (emoji).
+
+**Come sistemare.** Tagliare prima di `trim`, rifare `trimEnd` dopo, ed evitare di spezzare i surrogati.
+
+### M18. Intent rielaborati quando si riapre l'app da «Recenti»
+
+`MainActivity.kt:54`. Dopo che l'activity è stata chiusa, la riapertura da «Recenti» ripresenta l'intent originale
+(`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`): ricompaiono importazione, condivisione o «Accetta». Con C1 sistemato è solo
+fastidioso.
+
+**Come sistemare.** Ignorare gli intent con quel flag.
+
+### M19. Importare un `.conf` con un account già presente
+
+`Accounts.kt:76-91`, `:146`. Il vecchio account resta salvato, il telefono resta registrato sul server e «Esci» non lo
+toglie più, perché `manual == true`. Il costruttore lo aveva già segnalato.
+
+**Come sistemare.** Dentro la conferma di C1 proporre «togli prima il telefono dall'account attuale».
+
+### M20. Giro ogni 30 s anche dietro, con la VPN accesa
+
+`Poller.kt:47-54`. Due chiamate HTTPS ogni 30 s, 24 ore su 24, finché la VPN è accesa. È una scelta del progetto, ma
+sulla rete mobile consuma batteria.
+
+**Come sistemare.** Con l'app dietro, panoramica ogni 2–5 minuti e solo il controllo dei file in arrivo a ogni giro.
+
+---
+
+## Verificato e a posto
+
+- **Manifesto (target 35).**
+  - Activity esportata solo con i filtri necessari; riquadro esportato con `BIND_QUICK_SETTINGS_TILE`; ricevitori
+    non esportati (i broadcast di sistema arrivano lo stesso).
+  - `FileProvider` non esportato con `grantUriPermissions`: autorità `${applicationId}.files` = `packageName +
+    ".files"`, percorso `cache-path rdp/` = `cacheDir/rdp`.
+  - Il `GoBackend$VpnService` con `BIND_VPN_SERVICE` arriva dal manifesto della libreria (unione dei manifesti).
+  - Nessun servizio in primo piano, quindi nessun tipo da dichiarare.
+- **Primo avvio.**
+  - `AppGraph` non fa rete né crittografia pesante sul thread principale. Il `GoBackend` è pigro e la libreria nativa
+    si carica nel primo `connect` su IO; `setAlwaysOnCallback` statico non carica la libreria.
+  - PBKDF2 (600 000 iterazioni) solo dentro `io {}` o `session.call` su IO.
+  - Canali di notifica creati in `Application.onCreate`, prima di ogni notifica. `POST_NOTIFICATIONS` chiesto da API
+    33 e controllato prima di ogni notifica.
+  - `PendingIntent` `IMMUTABLE`, tranne quello esplicito e `MUTABLE` di PackageInstaller (corretto).
+    `startActivityAndCollapse(PendingIntent)` da API 34.
+  - Permesso VPN: `VpnService.prepare` con `StartActivityForResult`, e `connect` dopo `RESULT_OK`.
+- **WireGuard.** Nome del tunnel `marshmelloVPN` (13 caratteri, valido). Profilo wg-quick senza `LanEndpoint`, letto
+  con `Config.parse`. `setState` sempre su IO sotto mutex. Il keepalive 25 del server evita l'alternanza
+  dell'endpoint.
+- **Segreti.**
+  - AES-256-GCM nel Keystore senza autenticazione dell'utente, quindi la chiave non si invalida cambiando il blocco
+    schermo. IV generato dal Keystore e salvato.
+  - Una decifratura fallita dà `null`: si torna al primo avvio o a «password illeggibile», senza crash.
+  - Backup e trasferimento tra dispositivi esclusi.
+  - Nessun `Log` nel codice; i `toString` non mostrano segreti.
+- **TLS.** OkHttp con i controlli predefiniti, nessun «fidati di tutti».
+- **Aggiornamenti.**
+  - Release e allegati solo `https`; bozze e prerelease scartate.
+  - L'impronta da `SHA256SUMS.txt` della stessa release si verifica (a tempo costante) **prima** di aprire la sessione.
+  - `setAppPackageName` sulla sessione; versioni più vecchie mai proposte (Android le rifiuta comunque).
+- **File in arrivo.** Nome dall'elenco JSON (non da `X-File-Name`, che il server codifica come URL), ripulito da
+  `safeLocalName` (niente `/ \ :` e niente nomi solo di punti), salvato con MediaStore. I testi automatici solo se
+  ≤ 64 KB dichiarati.
+- **Protocollo, uguale a Windows e al server.**
+  - Segreto di accesso: sale, PBKDF2-SHA256 e HKDF «rdpm-sync/v1/auth».
+  - Corpi di `register`/`login`/`devices`.
+  - `X-Device-Name`, `to`/`name` codificati in modo corretto (spazio `%20`, `+` `%2B`), percorsi con
+    `addPathSegment`.
+  - Panoramica: `connected`, `lastContact`, `owner`, `deviceId`.
+  - Testi `messaggio.mvpn.txt` UTF-8 senza BOM.
+  - JSON fra PC in camelCase con i null omessi, compatibile con `JsonSerializerDefaults.Web`; UDP 51830.
+  - Endpoint LAN con la stessa /24.
+  - Uscita da casa: `0.0.0.0/0` aggiunto, DNS di riserva `1.1.1.1, 9.9.9.9`, prova TCP 1.1.1.1:443 entro 5 s.

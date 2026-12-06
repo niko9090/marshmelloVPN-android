@@ -1,0 +1,106 @@
+# marshmelloVPN per Android
+
+La VPN di marshmelloVPN sul telefono: raggiungi i tuoi PC di casa e dell'ufficio da qualsiasi posto, vedi quali sono
+accesi, apri il desktop remoto, mandi file e testi, accendi un PC spento. È la sorella del client Windows
+([marshmelloVPN](https://github.com/niko9090/marshmelloVPN)) e usa lo stesso server (rdpm-sync).
+
+## Installazione
+
+1. Sul telefono apri la pagina delle [release](https://github.com/niko9090/marshmelloVPN-android/releases) e scarica
+   l'ultimo `marshmelloVPN-x.y.z.apk`.
+2. Aprilo: Android chiede di consentire l'installazione da questa fonte (browser o app File). Consenti e installa.
+3. Serve Android 8.0 o più recente.
+
+Dopo, marshmelloVPN si aggiorna da sola: all'avvio e ogni 6 ore (con l'app aperta) guarda se c'è una versione nuova,
+la scarica mostrando «Scarico marshmelloVPN 1.0.1… 45%», controlla che il file sia proprio quello pubblicato
+(`SHA256SUMS.txt`) e chiede ad Android di installarla. Se nel frattempo hai chiuso l'app, arriva la notifica
+«Aggiornamento pronto: tocca per installare» e nella striscia resta il pulsante «Installa». Alla riapertura dice
+«Fatto! marshmelloVPN è aggiornata alla 1.0.1», con «Cosa c'è di nuovo».
+
+## Primo avvio
+
+Hai tre strade:
+
+- **Accedi** con indirizzo del server, nome utente e password del tuo account.
+- **Registrati** con il codice di registrazione che ti ha dato chi gestisce il server.
+- **Importa file di configurazione**: scegli il file `.rdpmconfig` (o aprilo direttamente dalla posta o dall'app File).
+  Prima di cambiare qualcosa marshmelloVPN mostra server, account, endpoint, reti, DNS e cosa sostituisce, e aspetta
+  che tu confermi: un file non si applica mai da solo. Se contiene l'account, dopo la conferma il telefono è pronto; se
+  contiene solo server e codice, il modulo si riempie da solo. Va bene anche un normale profilo WireGuard `.conf` (solo
+  VPN, senza plancia e senza file).
+
+L'indirizzo del server va scritto con `https://`. `http://` (senza cifratura) si accetta solo verso gli indirizzi IP
+della rete di casa o della VPN (10.x.x.x, 172.16–31.x.x, 192.168.x.x), come l'indirizzo interno del server
+`http://10.66.0.1:8787` che passa nel tunnel.
+
+Il nome del telefono nella rete viene dal modello (per esempio «Pixel 8») e si può cambiare. Se nel tuo account c'è
+già un dispositivo con lo stesso nome (per esempio un altro telefono uguale in famiglia), marshmelloVPN non lo
+sostituisce: propone «Pixel 8 2» e puoi cambiarlo. Le chiavi WireGuard
+nascono sul telefono: al server va solo la chiave pubblica. Password, token e chiave privata restano sul telefono,
+cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
+
+## Cosa fa
+
+**VPN**
+- Il grande pulsante «Collega»/«Scollega» con il marshmallow che cambia faccia: verde e felice quando è collegata,
+  giallo con la bocca a «o» mentre si collega, rosso e triste se c'è un problema, grigio e addormentato da spenta.
+  Salta quando lo stato cambia.
+- Indirizzo VPN, ultimo contatto col server, dati ricevuti e inviati, da quanto è accesa.
+- Sceglie da sola l'endpoint: quello di casa se il telefono è nella stessa rete del server, altrimenti quello su
+  Internet; lo risceglie quando cambia la rete e prova l'altro se il server non risponde entro 20 secondi.
+- **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. marshmelloVPN prova subito che
+  Internet risponda passando dal server; se non risponde la spegne e lo dice.
+- Funziona con «VPN sempre attiva» di Android, si riaccende dopo il riavvio del telefono se era accesa e ha il riquadro
+  nelle impostazioni rapide.
+
+**Plancia dei PC**
+- Tutti i PC della rete, aggiornati ogni 30 secondi con l'app aperta, con la ricerca e «N di M PC in linea». Il
+  telefono è in cima («In linea · sei qui»).
+- Tocca un PC: **Desktop remoto** (con l'app «Windows App» di Microsoft), **Invia file…**, **Invia testo…** (già pieno
+  con quello che hai copiato), **Accendi**, **Copia indirizzo**, **Rinomina…** e **Togli dalla rete…** (PC del tuo
+  account), **Avvisami quando si accende o si spegne**.
+
+**File e testi**
+- Da qualsiasi app: «Condividi» → marshmelloVPN → scegli il PC. I file arrivano sul PC da accettare, i testi con
+  «Copia negli appunti».
+- In arrivo: «File da …» con «Accetta»/«Rifiuta» (i file finiscono in Download/marshmelloVPN); i testi arrivano da
+  soli, con la notifica «Testo da …» e la finestra con «Copia negli appunti».
+- File e testi in arrivo si controllano mentre la VPN è accesa o l'app è aperta (ogni 30 secondi con l'app davanti).
+  Con la VPN spenta e l'app chiusa arrivano quando riapri l'app.
+
+**Accensione dei PC (Wake-on-LAN)**
+- marshmelloVPN chiede ai PC accesi con la VPN i loro indirizzi fisici e le reti; per accendere un PC spento manda i
+  pacchetti magici da sé se il telefono è nella stessa rete, altrimenti li fa mandare da un PC acceso della sua rete.
+
+**Account**
+- «Cambia account…», «Rinomina il telefono…», «Esci e togli il telefono dalla rete». Se il token scade, un nuovo
+  accesso automatico; se la password è cambiata (anche dalla pagina web del server) si ferma e la chiede.
+- Se un PC rinomina il telefono, marshmelloVPN prende il nome nuovo da sola; se un PC lo toglie dalla rete, lo dice e
+  propone «Registra di nuovo».
+
+## Compilare
+
+Servono JDK 17 (o più recente) e l'Android SDK (piattaforma 35). `scripts/release.ps1` cerca da solo un JDK che
+funzioni: `JAVA_HOME` se contiene `bin\java.exe`, poi i JDK 17 scaricati da Gradle in `%USERPROFILE%\.gradle\jdks`,
+poi `C:\Program Files\Eclipse Adoptium\jdk-21*`.
+
+```powershell
+.\gradlew.bat test            # prove JVM della logica (core)
+.\gradlew.bat assembleDebug   # app\build\outputs\apk\debug\app-debug.apk
+.\gradlew.bat assembleRelease # APK di rilascio (firmato se c'è la chiave, vedi sotto)
+```
+
+La firma usa una chiave fuori dal repository: `%USERPROFILE%\.marshmellovpn-android.jks` (alias `marshmellovpn`) con
+la password in `%USERPROFILE%\.marshmellovpn-android.pass`. Senza, `assembleRelease` produce un APK non firmato.
+
+Il rilascio si fa con `.\scripts\release.ps1 -Version x.y.z`: versione, prove, APK `marshmelloVPN-x.y.z.apk`,
+`SHA256SUMS.txt`, commit, tag `vx.y.z`, push e release su GitHub con le note prese da `CHANGELOG.md`.
+
+## Struttura
+
+- `core` — logica pura provata sulla JVM: segreto di accesso, chiavi e profilo WireGuard, file `.rdpmconfig`, client
+  HTTP del server, protocollo fra PC e Wake-on-LAN, testi della plancia, aggiornamenti.
+- `data` — salvataggi e segreti cifrati, account.
+- `vpn` — tunnel (GoBackend di WireGuard), reti del telefono, accensione dei PC, riavvio, riquadro rapido.
+- `work` — giro ogni 30 secondi, file e testi, notifiche, aggiornamenti.
+- `ui` — schermate Compose.

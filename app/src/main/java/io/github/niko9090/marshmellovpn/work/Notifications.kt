@@ -1,0 +1,174 @@
+package io.github.niko9090.marshmellovpn.work
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import io.github.niko9090.marshmellovpn.MainActivity
+import io.github.niko9090.marshmellovpn.R
+import io.github.niko9090.marshmellovpn.core.FileModel
+import io.github.niko9090.marshmellovpn.core.IncomingFile
+import io.github.niko9090.marshmellovpn.core.VpnTextMessage
+import io.github.niko9090.marshmellovpn.data.PendingFile
+import io.github.niko9090.marshmellovpn.data.PendingText
+
+/** Le notifiche dell'app: file e testi in arrivo, PC che si accendono o si spengono, VPN, aggiornamenti. */
+class Notifications(private val context: Context, private val token: () -> String) {
+    private val manager = NotificationManagerCompat.from(context)
+
+    fun createChannels() {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannels(
+            listOf(
+                NotificationChannel(CH_INCOMING, "File e testi in arrivo", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Quando un PC ti manda un file o un testo."
+                },
+                NotificationChannel(CH_PRESENCE, "PC che si accendono o si spengono", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Per i PC con «Avvisami quando si accende o si spegne»."
+                },
+                NotificationChannel(CH_VPN, "VPN", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Quando la VPN non riesce ad accendersi da sola."
+                },
+                NotificationChannel(CH_UPDATES, "Aggiornamenti", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Quando è pronta una nuova versione di marshmelloVPN."
+                },
+            ),
+        )
+    }
+
+    private fun allowed(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun base(channel: String) = NotificationCompat.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_stat_marshmallow)
+        .setColor(0xFFE0789A.toInt())
+        .setAutoCancel(true)
+
+    private fun activity(action: String, id: String? = null, request: Int): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (id != null) intent.putExtra(EXTRA_ID, id)
+        // Solo le notifiche dell'app conoscono il gettone: un'altra app non può far accettare un file al posto nostro.
+        intent.putExtra(EXTRA_TOKEN, token())
+        return PendingIntent.getActivity(context, request, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun broadcast(action: String, id: String, request: Int): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).setAction(action).putExtra(EXTRA_ID, id)
+        return PendingIntent.getBroadcast(context, request, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun post(id: Int, builder: NotificationCompat.Builder) {
+        if (!allowed()) return
+        try {
+            manager.notify(id, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun incomingFile(f: PendingFile) {
+        val nid = fileId(f.id)
+        val file = IncomingFile(f.id, f.from, f.fileName, f.size, null)
+        post(
+            nid,
+            base(CH_INCOMING)
+                .setContentTitle(FileModel.promptTitle(file))
+                .setContentText(FileModel.promptText(file))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(FileModel.promptText(file)))
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(activity(ACTION_SHOW_FILE, f.id, nid))
+                .addAction(0, "Accetta", activity(ACTION_ACCEPT_FILE, f.id, nid + 1))
+                .addAction(0, "Rifiuta", broadcast(ACTION_REJECT_FILE, f.id, nid + 2)),
+        )
+    }
+
+    fun cancelFile(id: String) = manager.cancel(fileId(id))
+
+    fun incomingText(t: PendingText) {
+        val nid = textId(t.id)
+        post(
+            nid,
+            base(CH_INCOMING)
+                .setContentTitle(VpnTextMessage.title(t.from))
+                .setContentText(t.text.take(200))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(t.text.take(2_000)))
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(activity(ACTION_SHOW_TEXT, t.id, nid))
+                .addAction(0, "Copia", broadcast(ACTION_COPY_TEXT, t.id, nid + 1)),
+        )
+    }
+
+    fun cancelText(id: String) = manager.cancel(textId(id))
+
+    fun presence(title: String, text: String) {
+        post(
+            ID_PRESENCE,
+            base(CH_PRESENCE).setContentTitle(title).setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(activity(Intent.ACTION_MAIN, null, ID_PRESENCE)),
+        )
+    }
+
+    fun vpnProblem(text: String) {
+        post(
+            ID_VPN,
+            base(CH_VPN).setContentTitle("Problema con la VPN").setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(activity(Intent.ACTION_MAIN, null, ID_VPN)),
+        )
+    }
+
+    fun signInNeeded(reason: String?) {
+        val text = (reason ?: "Il server ha rifiutato la password salvata.") + " Apri marshmelloVPN e accedi di nuovo."
+        post(
+            ID_SIGN_IN,
+            base(CH_VPN).setContentTitle("Serve di nuovo l'accesso").setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(activity(Intent.ACTION_MAIN, null, ID_SIGN_IN)),
+        )
+    }
+
+    fun cancelSignInNeeded() = manager.cancel(ID_SIGN_IN)
+
+    /** L'aggiornamento è scaricato e verificato ma l'app era dietro: tocca la notifica per la conferma di Android. */
+    fun updateReady(version: String) {
+        val text = "marshmelloVPN $version è scaricata e verificata."
+        post(
+            ID_UPDATE,
+            base(CH_UPDATES).setContentTitle("Aggiornamento pronto: tocca per installare").setContentText(text)
+                .setContentIntent(activity(ACTION_INSTALL_UPDATE, null, ID_UPDATE)),
+        )
+    }
+
+    fun cancelUpdateReady() = manager.cancel(ID_UPDATE)
+
+    private fun fileId(id: String) = 10_000 + (id.hashCode() and 0x3FFF) * 4
+    private fun textId(id: String) = 100_000 + (id.hashCode() and 0x3FFF) * 4
+
+    companion object {
+        const val CH_INCOMING = "arrivi"
+        const val CH_PRESENCE = "pc"
+        const val CH_VPN = "vpn"
+        const val CH_UPDATES = "aggiornamenti"
+
+        const val EXTRA_ID = "io.github.niko9090.marshmellovpn.ID"
+        const val ACTION_SHOW_FILE = "io.github.niko9090.marshmellovpn.MOSTRA_FILE"
+        const val ACTION_ACCEPT_FILE = "io.github.niko9090.marshmellovpn.ACCETTA_FILE"
+        const val ACTION_REJECT_FILE = "io.github.niko9090.marshmellovpn.RIFIUTA_FILE"
+        const val ACTION_SHOW_TEXT = "io.github.niko9090.marshmellovpn.MOSTRA_TESTO"
+        const val ACTION_COPY_TEXT = "io.github.niko9090.marshmellovpn.COPIA_TESTO"
+        const val ACTION_INSTALL_UPDATE = "io.github.niko9090.marshmellovpn.INSTALLA_AGGIORNAMENTO"
+        const val EXTRA_TOKEN = "io.github.niko9090.marshmellovpn.GETTONE"
+
+        private const val ID_PRESENCE = 3
+        private const val ID_VPN = 4
+        private const val ID_SIGN_IN = 6
+        private const val ID_UPDATE = 7
+    }
+}

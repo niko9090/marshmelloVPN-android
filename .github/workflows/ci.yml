@@ -1,0 +1,37 @@
+# Prove JVM e APK di debug di marshmelloVPN per Android a ogni push e pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prove e APK di debug
+        run: |
+          chmod +x gradlew
+          ./gradlew --console=plain test assembleDebug
+
+      - name: Risultati delle prove
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: risultati-prove
+          path: app/build/reports/tests/
+          retention-days: 7

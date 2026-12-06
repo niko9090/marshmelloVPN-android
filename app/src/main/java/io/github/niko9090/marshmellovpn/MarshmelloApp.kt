@@ -1,0 +1,95 @@
+package io.github.niko9090.marshmellovpn
+
+import android.app.Application
+import android.os.Build
+import io.github.niko9090.marshmellovpn.core.AccountSession
+import io.github.niko9090.marshmellovpn.core.DeviceNames
+import io.github.niko9090.marshmellovpn.core.SyncClient
+import io.github.niko9090.marshmellovpn.data.Accounts
+import io.github.niko9090.marshmellovpn.data.Store
+import io.github.niko9090.marshmellovpn.vpn.LocalNetworks
+import io.github.niko9090.marshmellovpn.vpn.TunnelManager
+import io.github.niko9090.marshmellovpn.vpn.Waker
+import io.github.niko9090.marshmellovpn.work.Notifications
+import io.github.niko9090.marshmellovpn.work.Poller
+import io.github.niko9090.marshmellovpn.work.Transfers
+import io.github.niko9090.marshmellovpn.work.UpdateManager
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** Tutti i pezzi dell'app, creati una volta per processo. */
+class AppGraph(app: Application) {
+    /** Un errore imprevisto in un lavoro di fondo non deve chiudere l'app (e con lei la VPN). */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> })
+    val store = Store(app)
+    val notifications = Notifications(app) { store.notificationToken }
+    val networks = LocalNetworks(app)
+    val tunnel = TunnelManager(app, store, networks)
+
+    /** Perché serve di nuovo l'accesso (null = non serve). */
+    private val _signInNeeded = MutableStateFlow(if (store.needsSignIn) store.signInReason.ifEmpty { SIGN_IN_AGAIN } else null)
+    val signInNeeded: StateFlow<String?> = _signInNeeded.asStateFlow()
+
+    val session = AccountSession(
+        vault = store,
+        deviceLabel = { store.profile?.deviceName ?: defaultPhoneName() },
+        onSignInRequired = { reason ->
+            store.signInReason = reason
+            store.needsSignIn = true
+            _signInNeeded.value = reason
+        },
+    )
+    val accounts = Accounts(store, session)
+    val waker = Waker(store, networks, tunnel)
+    val transfers = Transfers(app, store, session, notifications)
+    val poller = Poller(store, session, tunnel, transfers, waker, notifications)
+    val updates = UpdateManager(app, store, notifications)
+
+    fun signInFixed() {
+        store.needsSignIn = false
+        store.signInReason = ""
+        _signInNeeded.value = null
+        notifications.cancelSignInNeeded()
+        poller.refreshNow()
+    }
+
+    fun defaultPhoneName(): String = DeviceNames.phoneName(Build.MODEL, Build.MANUFACTURER)
+
+    fun start() {
+        SyncClient.userAgent = "marshmelloVPN-Android/${BuildConfig.VERSION_NAME}"
+        notifications.createChannels()
+        tunnel.onProblem = { notifications.vpnProblem(it) }
+        networks.start()
+        poller.start(scope)
+        // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.
+        TunnelManager.setAlwaysOnHandler {
+            scope.launch(Dispatchers.IO) {
+                if (store.setupComplete && !tunnel.isUp) {
+                    tunnel.connect()?.let {
+                        notifications.vpnProblem(it)
+                        tunnel.retryLater()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private const val SIGN_IN_AGAIN = "Il server ha rifiutato la password salvata (forse è cambiata): accedi di nuovo."
+
+class MarshmelloApp : Application() {
+    lateinit var graph: AppGraph
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        graph = AppGraph(this)
+        graph.start()
+    }
+}

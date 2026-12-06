@@ -1,0 +1,22 @@
+# Gradle e Android Studio
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Firma: mai nel repository
+*.jks
+*.keystore
+*.pass
+
+# Uscite dei rilasci
+dist/
+
+# Claude Code
+.claude/

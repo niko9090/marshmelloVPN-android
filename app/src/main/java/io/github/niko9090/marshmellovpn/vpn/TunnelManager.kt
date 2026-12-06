@@ -1,0 +1,369 @@
+package io.github.niko9090.marshmellovpn.vpn
+
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import com.wireguard.android.backend.BackendException
+import com.wireguard.android.backend.GoBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.Config
+import io.github.niko9090.marshmellovpn.core.ExitState
+import io.github.niko9090.marshmellovpn.core.PlanciaText
+import io.github.niko9090.marshmellovpn.core.TunnelPhase
+import io.github.niko9090.marshmellovpn.core.TunnelPlan
+import io.github.niko9090.marshmellovpn.core.TunnelSnapshot
+import io.github.niko9090.marshmellovpn.core.VpnDefaults
+import io.github.niko9090.marshmellovpn.core.VpnEndpointChoice
+import io.github.niko9090.marshmellovpn.core.VpnExit
+import io.github.niko9090.marshmellovpn.core.WireGuardConfig
+import io.github.niko9090.marshmellovpn.data.Store
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.time.Instant
+
+/**
+ * Il tunnel WireGuard del telefono (GoBackend, in user space). Sceglie da solo l'endpoint di casa o quello pubblico e
+ * lo cambia quando cambia la rete o quando dopo 20 secondi il server non ha risposto; con «Uscita da casa» manda tutto
+ * il traffico al server e prova che Internet risponda, altrimenti la spegne e lo dice.
+ */
+class TunnelManager(private val context: Context, private val store: Store, private val networks: LocalNetworks) {
+    private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+
+    private val _state = MutableStateFlow(TunnelSnapshot())
+    val state: StateFlow<TunnelSnapshot> = _state.asStateFlow()
+
+    private val _exit = MutableStateFlow(ExitState.Spenta)
+    val exit: StateFlow<ExitState> = _exit.asStateFlow()
+
+    /** Avvisi da mostrare una volta (per esempio «Uscita da casa spenta…»). */
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    @Volatile private var base: WireGuardConfig? = null
+    @Volatile private var useLan = false
+    @Volatile private var exitApplied = false
+    /** Quando il profilo attuale è salito (da qui partono i 20 secondi per cambiare endpoint). */
+    @Volatile private var appliedAt = 0L
+
+    /** Un handshake da questo istante in poi è una risposta al profilo attuale (preso prima di `setState`). */
+    @Volatile private var handshakeFloor = 0L
+    @Volatile private var reconfiguring = false
+    @Volatile private var fastPolling = false
+    private var pollJob: Job? = null
+    private var networkJob: Job? = null
+    private var retryJob: Job? = null
+
+    /** Il tunnel è caduto da solo (riconfigurazione non riuscita): l'Application lo notifica. */
+    @Volatile var onProblem: (String) -> Unit = {}
+
+    private val tunnel = object : Tunnel {
+        override fun getName(): String = VpnDefaults.TUNNEL_NAME
+
+        override fun onStateChange(newState: Tunnel.State) {
+            // Spenta da fuori (un'altra VPN, Android): non va riaccesa all'avvio. Durante un cambio di profilo è normale.
+            if (newState == Tunnel.State.DOWN && !reconfiguring && _state.value.phase == TunnelPhase.Up) {
+                store.vpnWanted = false
+                stopPolling()
+                base = null
+                _state.value = TunnelSnapshot()
+                _exit.value = ExitState.Spenta
+            }
+        }
+    }
+
+    init {
+        networks.addListener { onNetworkChanged() }
+    }
+
+    val isUp: Boolean get() = _state.value.phase == TunnelPhase.Up
+
+    /** Intent per il permesso VPN di Android, o null se c'è già. */
+    fun permissionIntent(): Intent? = VpnService.prepare(context)
+
+    /** Con l'app davanti le statistiche si aggiornano ogni 2 secondi, altrimenti ogni 15. */
+    fun setFastPolling(fast: Boolean) {
+        fastPolling = fast
+    }
+
+    /** Accende il tunnel con il profilo salvato. Restituisce null se va, altrimenti il motivo in italiano. */
+    suspend fun connect(): String? = connectIf { true }
+
+    /** Accende solo se [condition] è ancora vera dentro il mutex (per i nuovi tentativi automatici). */
+    private suspend fun connectIf(condition: () -> Boolean): String? = withContext(Dispatchers.IO) {
+        var done = false
+        val error = mutex.withLock {
+            if (!condition()) null else connectLocked().also { done = it == null }
+        }
+        if (done && exitApplied) scope.launch { checkExit() }
+        error
+    }
+
+    private fun connectLocked(): String? {
+        val profile = store.profile
+        val key = store.privateKey()
+        if (profile == null || key == null || !profile.isComplete(true)) {
+            return fail("Il telefono non è ancora registrato nella VPN.")
+        }
+        if (VpnService.prepare(context) != null) {
+            return fail("Serve il permesso VPN di Android: apri marshmelloVPN e premi «Collega».")
+        }
+        val config = profile.toConfig(key)
+        val problems = config.validate()
+        if (problems.isNotEmpty()) return fail(problems.first())
+        base = config
+        useLan = VpnEndpointChoice.onServerLan(config.lanEndpoint, networks.addresses())
+        _state.value = TunnelSnapshot(TunnelPhase.Starting, profile.shortAddress, usingLan = useLan)
+        val error = apply(store.exitWanted)
+        if (error != null) return fail(error)
+        store.vpnWanted = true
+        _state.value = TunnelSnapshot(TunnelPhase.Up, profile.shortAddress, startedAt = Instant.now(), usingLan = useLan)
+        startPolling()
+        return null
+    }
+
+    /** Spegne il tunnel. [byUser]: l'utente non lo vuole più acceso (niente riaccensione all'avvio). */
+    suspend fun disconnect(byUser: Boolean = true) = withContext(Dispatchers.IO) { mutex.withLock { disconnectLocked(byUser) } }
+
+    private fun disconnectLocked(byUser: Boolean) {
+        if (byUser) {
+            store.vpnWanted = false
+            retryJob?.cancel()
+        }
+        stopPolling()
+        _state.update { it.copy(phase = TunnelPhase.Stopping) }
+        try {
+            reconfiguring = true
+            backend.setState(tunnel, Tunnel.State.DOWN, null)
+        } catch (_: Exception) {
+        } finally {
+            reconfiguring = false
+        }
+        base = null
+        _state.value = TunnelSnapshot()
+        _exit.value = ExitState.Spenta
+    }
+
+    /** «Uscita da casa»: si ricorda la scelta e, se la VPN è accesa, cambia subito il profilo. */
+    suspend fun setExit(on: Boolean): Unit = withContext(Dispatchers.IO) { setExitBlocking(on) }
+
+    private suspend fun setExitBlocking(on: Boolean) {
+        store.exitWanted = on
+        if (!isUp) {
+            _exit.value = ExitState.Spenta
+            return
+        }
+        val error = mutex.withLock { if (base == null) null else reapply(on) }
+        if (error != null) {
+            _notices.tryEmit("Non sono riuscito a cambiare l'uscita: $error")
+            return
+        }
+        if (on) checkExit()
+    }
+
+    /** Dalla scelta della rete o dell'endpoint: rimette su il tunnel con il profilo giusto. Va chiamata col mutex. */
+    private fun apply(exit: Boolean): String? {
+        val b = base ?: return "Profilo mancante."
+        val plan = TunnelPlan.build(b, useLan, exit)
+        return try {
+            val config = Config.parse(ByteArrayInputStream(plan.toWgQuick().toByteArray(Charsets.UTF_8)))
+            reconfiguring = true
+            val before = System.currentTimeMillis()
+            backend.setState(tunnel, Tunnel.State.UP, config)
+            exitApplied = exit
+            handshakeFloor = before
+            appliedAt = System.currentTimeMillis()
+            _exit.value = if (exit) ExitState.InVerifica else ExitState.Spenta
+            _state.update { if (it.phase == TunnelPhase.Up) it.copy(usingLan = useLan, lastHandshake = null) else it }
+            null
+        } catch (e: BackendException) {
+            explain(e)
+        } catch (e: Exception) {
+            e.message ?: e.javaClass.simpleName
+        } finally {
+            reconfiguring = false
+        }
+    }
+
+    /**
+     * Rimette su il tunnel fuori da `connect` (rete, endpoint, uscita). Va chiamata col mutex. Se non riesce e il tunnel
+     * è rimasto giù, lo stato lo dice e si riprova più tardi: mai «Collegata» con il tunnel spento.
+     */
+    private fun reapply(exit: Boolean): String? {
+        val error = apply(exit) ?: return null
+        val down = runCatching { backend.getState(tunnel) == Tunnel.State.DOWN }.getOrDefault(true)
+        if (down) lost(error)
+        return error
+    }
+
+    /** Il tunnel è caduto da solo: stato «problema», avviso e nuovi tentativi se l'utente la vuole accesa. */
+    private fun lost(reason: String) {
+        stopPolling()
+        base = null
+        val message = "La VPN si è spenta: $reason"
+        _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
+        _exit.value = ExitState.Spenta
+        onProblem(message)
+        if (store.vpnWanted) scheduleRetry()
+    }
+
+    /** Dopo un'accensione automatica non riuscita (avvio del telefono): nuovi tentativi se la VPN è voluta. */
+    fun retryLater() {
+        if (store.vpnWanted && _state.value.phase == TunnelPhase.Error) scheduleRetry()
+    }
+
+    /** Riprova ad accendere dopo 30 s, 1, 2 e 5 minuti, finché l'utente la vuole accesa e non si è già riaccesa. */
+    private fun scheduleRetry() {
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            for (seconds in listOf(30L, 60L, 120L, 300L)) {
+                delay(seconds * 1_000)
+                val error = connectIf { store.vpnWanted && _state.value.phase == TunnelPhase.Error }
+                if (error == null) return@launch
+            }
+        }
+    }
+
+    private fun fail(message: String): String {
+        _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
+        return message
+    }
+
+    private fun explain(e: BackendException): String = when (e.reason) {
+        BackendException.Reason.VPN_NOT_AUTHORIZED -> "Android non ha dato il permesso VPN a marshmelloVPN."
+        BackendException.Reason.DNS_RESOLUTION_FAILURE -> "Non trovo l'indirizzo del server della VPN (controlla la connessione a Internet)."
+        BackendException.Reason.UNABLE_TO_START_VPN, BackendException.Reason.TUN_CREATION_ERROR ->
+            "Android non ha acceso la VPN (forse c'è un'altra VPN sempre attiva)."
+        else -> "La VPN non si è accesa (${e.reason.name.lowercase()})."
+    }
+
+    // ---------- statistiche e scelta dell'endpoint ----------
+
+    private fun startPolling() {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            while (isActive) {
+                poll()
+                delay(if (fastPolling) 2_000 else 15_000)
+            }
+        }
+    }
+
+    private fun stopPolling() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    private suspend fun poll() {
+        if (!isUp) return
+        // La libreria non protegge la sua tabella dei tunnel: niente statistiche durante una riconfigurazione.
+        if (!mutex.tryLock()) return
+        val stats = try {
+            // Rete di sicurezza: «Collegata» ma il tunnel è giù (riaccensione non riuscita fuori dal nostro controllo).
+            if (isUp && base != null && backend.getState(tunnel) == Tunnel.State.DOWN) {
+                lost("il tunnel non è più acceso.")
+                return
+            }
+            backend.getStatistics(tunnel)
+        } catch (_: Exception) {
+            return
+        } finally {
+            mutex.unlock()
+        }
+        val peer = stats.peers().firstOrNull()?.let { stats.peer(it) }
+        val hs = peer?.latestHandshakeEpochMillis()?.takeIf { it > 0 }
+        _state.update {
+            if (it.phase != TunnelPhase.Up) it
+            else it.copy(lastHandshake = hs?.let(Instant::ofEpochMilli), rxBytes = stats.totalRx(), txBytes = stats.totalTx(), usingLan = useLan)
+        }
+        // Nessuna risposta dal server da 20 secondi con questo endpoint: provo l'altro (casa ↔ Internet).
+        val b = base ?: return
+        val noAnswer = hs == null || hs < handshakeFloor
+        // Senza keepalive e senza traffico l'handshake non arriva mai: lì l'assenza di risposta non vuol dire niente.
+        if (noAnswer && b.lanEndpoint.isNotEmpty() && b.persistentKeepalive > 0 &&
+            System.currentTimeMillis() - appliedAt >= VpnEndpointChoice.SWITCH_TIMEOUT_MS
+        ) {
+            mutex.withLock {
+                if (base != null && isUp) {
+                    useLan = !useLan
+                    reapply(exitApplied)
+                }
+            }
+        }
+    }
+
+    /** La rete è cambiata: aspetto che si assesti, poi riscelgo l'endpoint. */
+    private fun onNetworkChanged() {
+        if (!isUp) return
+        networkJob?.cancel()
+        networkJob = scope.launch {
+            delay(2_000)
+            mutex.withLock {
+                val b = base ?: return@withLock
+                if (!isUp) return@withLock
+                val lan = VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses())
+                if (lan != useLan) {
+                    useLan = lan
+                    reapply(exitApplied)
+                }
+            }
+        }
+    }
+
+    // ---------- uscita da casa ----------
+
+    /** Aspetta la risposta del server (al massimo 15 secondi), poi prova Internet passando dal server entro 5 secondi. */
+    private suspend fun checkExit() {
+        _exit.value = ExitState.InVerifica
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < 15_000) {
+            poll()
+            val hs = _state.value.lastHandshake
+            if (hs != null && hs.toEpochMilli() >= handshakeFloor) break
+            delay(1_000)
+        }
+        if (!isUp || !exitApplied) return
+        val ok = _state.value.lastHandshake != null && probe()
+        if (ok) {
+            _exit.value = ExitState.Attiva
+            return
+        }
+        store.exitWanted = false
+        mutex.withLock { if (base != null && isUp) reapply(false) }
+        _exit.value = ExitState.NonDisponibile
+        _notices.tryEmit(PlanciaText.EXIT_TURNED_OFF)
+    }
+
+    private fun probe(): Boolean = try {
+        Socket().use { it.connect(InetSocketAddress(VpnExit.PROBE_HOST, VpnExit.PROBE_PORT), VpnExit.PROBE_TIMEOUT_MS) }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    companion object {
+        /** Accensione chiesta da Android (VPN sempre attiva): la gestisce l'Application. */
+        fun setAlwaysOnHandler(handler: () -> Unit) {
+            GoBackend.setAlwaysOnCallback { handler() }
+        }
+    }
+}

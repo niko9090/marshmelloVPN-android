@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Il traffico in chiaro è permesso dal sistema, ma l'app accetta «http://» solo verso gli IPv4 privati della rete di
+    casa e della VPN (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16): lo controlla ServerUrl.cleartextProblem prima di
+    salvare un indirizzo. Tutto il resto (server pubblici, GitHub per gli aggiornamenti) è solo HTTPS.
+    Il file di configurazione del server contiene l'indirizzo interno http://10.66.0.1:8787, che passa nel tunnel
+    WireGuard (già cifrato): senza questo permesso non funzionerebbe mai.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

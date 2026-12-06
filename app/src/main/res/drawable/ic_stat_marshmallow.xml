@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icona di notifica e del riquadro rapido: sagoma bianca del marshmallow con occhi e sorriso vuoti. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M8.64,3.36 H15.36 A6.24,6.24 0 0 1 21.6,9.6 V15.36 A6.24,6.24 0 0 1 15.36,21.6 H8.64 A6.24,6.24 0 0 1 2.4,15.36 V9.6 A6.24,6.24 0 0 1 8.64,3.36 Z M6.12,12 A1.8,1.8 0 1 0 9.72,12 A1.8,1.8 0 1 0 6.12,12 Z M14.28,12 A1.8,1.8 0 1 0 17.88,12 A1.8,1.8 0 1 0 14.28,12 Z M8.6,15.2 A3.4,2.6 0 0 0 15.4,15.2 Z" />
+</vector>

@@ -1,0 +1,45 @@
+# Novità di marshmelloVPN per Android
+
+## 1.0.0
+
+**La prima versione per Android**
+- La VPN di marshmelloVPN sul telefono, con lo stesso server e gli stessi account del client Windows.
+
+**Primo avvio**
+- Accedi con il tuo account, registrati con il codice oppure «Importa file di configurazione»: scegli il file
+  `.rdpmconfig` o aprilo direttamente dalla posta o dall'app File. Va bene anche un profilo WireGuard `.conf`. Prima di
+  applicarlo l'app mostra cosa cambia e aspetta la tua conferma.
+- Il nome del telefono nella rete viene dal modello e si può cambiare. Se nell'account c'è già un dispositivo con lo
+  stesso nome, l'app propone un nome libero invece di sostituirlo. Le chiavi nascono sul telefono: al server va solo
+  la chiave pubblica; password e chiave privata restano cifrate sul telefono.
+
+**VPN**
+- Il grande pulsante «Collega» con il marshmallow: verde e felice da collegata, giallo mentre si collega, rosso e triste
+  se c'è un problema, grigio e addormentato da spenta. Salta quando cambia stato.
+- Indirizzo, ultimo contatto col server, dati ricevuti e inviati, da quanto è accesa.
+- Endpoint di casa o su Internet scelto da solo, e riscelto quando cambia la rete.
+- «Uscita da casa»: tutto il traffico passa dal server. Se passando dal server Internet non risponde, si spegne e lo
+  dice.
+- «VPN sempre attiva» di Android, riaccensione dopo il riavvio del telefono e riquadro nelle impostazioni rapide. Se la
+  VPN cade da sola, lo dice e riprova.
+
+**Plancia dei PC**
+- Tutti i PC della rete, aggiornati ogni 30 secondi, con la ricerca e «N di M PC in linea». Il telefono è in cima:
+  «In linea · sei qui».
+- Tocca un PC: Desktop remoto, Invia file…, Invia testo…, Accendi, Copia indirizzo, Rinomina…, Togli dalla rete…,
+  Avvisami quando si accende o si spegne.
+
+**File e testi**
+- «Condividi» da qualsiasi app verso un PC: file (anche più di uno) o testo.
+- File in arrivo con «Accetta» e «Rifiuta», salvati in Download/marshmelloVPN. I testi arrivano da soli, con «Copia
+  negli appunti».
+
+**Accensione dei PC**
+- Un PC spento si accende con i pacchetti magici: dal telefono se è nella stessa rete, altrimenti tramite un PC acceso
+  della sua rete.
+
+**Aggiornamenti**
+- marshmelloVPN si aggiorna da sola: una striscia con il marshmallow che saltella mostra «Scarico marshmelloVPN…» con la
+  percentuale, il file viene controllato con l'impronta pubblicata e poi installato (con l'app chiusa arriva la notifica
+  «Aggiornamento pronto: tocca per installare»). Alla riapertura: «Fatto!», con
+  «Cosa c'è di nuovo». La versione è in alto («marshmelloVPN 1.0.0») e in «Informazioni».

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sagoma del marshmallow per le icone a tema (Android 13+). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M45.6,32.4 H62.4 A15.6,15.6 0 0 1 78,48 V62.4 A15.6,15.6 0 0 1 62.4,78 H45.6 A15.6,15.6 0 0 1 30,62.4 V48 A15.6,15.6 0 0 1 45.6,32.4 Z M41.4,57.6 A3.6,3.6 0 1 0 48.6,57.6 A3.6,3.6 0 1 0 41.4,57.6 Z M59.4,57.6 A3.6,3.6 0 1 0 66.6,57.6 A3.6,3.6 0 1 0 59.4,57.6 Z M48.5,64.2 A5.5,4.2 0 0 0 59.5,64.2 Z" />
+</vector>

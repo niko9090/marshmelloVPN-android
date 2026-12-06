@@ -1,0 +1,183 @@
+package io.github.niko9090.marshmellovpn.data
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.SharedPreferences
+import io.github.niko9090.marshmellovpn.core.AccountVault
+import io.github.niko9090.marshmellovpn.core.FollowList
+import io.github.niko9090.marshmellovpn.core.KnownPeers
+import io.github.niko9090.marshmellovpn.core.VpnProfile
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+
+/** Un testo arrivato da un altro PC, già scaricato, in attesa che l'utente lo legga. */
+@Serializable
+data class PendingText(val id: String, val from: String, val text: String, val receivedEpochMs: Long)
+
+/** Un file in arrivo già annunciato (serve alla notifica per ritrovarlo). */
+@Serializable
+data class PendingFile(val id: String, val from: String, val fileName: String, val size: Long)
+
+/**
+ * Tutto ciò che l'app salva: impostazioni in chiaro e, cifrati con il Keystore ([SecretBox]), password, token e chiave
+ * privata. Un solo file di preferenze privato dell'app (il backup è spento: i segreti valgono solo su questo telefono).
+ */
+class Store(context: Context, private val box: SecretBox = SecretBox()) : AccountVault {
+    private val prefs: SharedPreferences = context.getSharedPreferences("marshmellovpn", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    // ---------- account ----------
+
+    override val serverUrl: String get() = prefs.getString(K_SERVER, "") ?: ""
+    override val username: String get() = prefs.getString(K_USER, "") ?: ""
+
+    override fun password(): String? = box.decrypt(prefs.getString(K_PASSWORD, null))
+
+    override fun token(): String? = box.decrypt(prefs.getString(K_TOKEN, null))
+
+    override fun saveToken(token: String?) {
+        prefs.edit().putString(K_TOKEN, token?.let { box.encrypt(it) }).apply()
+    }
+
+    val signedIn: Boolean get() = username.isNotEmpty() && serverUrl.isNotEmpty() && prefs.contains(K_PASSWORD)
+
+    fun saveAccount(serverUrl: String, username: String, password: String, token: String?) {
+        prefs.edit()
+            .putString(K_SERVER, serverUrl)
+            .putString(K_USER, username)
+            .putString(K_PASSWORD, box.encrypt(password))
+            .putString(K_TOKEN, token?.let { box.encrypt(it) })
+            .putBoolean(K_NEEDS_SIGN_IN, false)
+            .apply()
+    }
+
+    /** Gettone casuale che solo le notifiche dell'app conoscono (le azioni da fuori senza gettone si ignorano). */
+    val notificationToken: String
+        get() = prefs.getString(K_NOTIFICATION_TOKEN, null) ?: java.util.UUID.randomUUID().toString().also {
+            prefs.edit().putString(K_NOTIFICATION_TOKEN, it).apply()
+        }
+
+    /** Il server ha rifiutato la password salvata: serve di nuovo l'accesso. */
+    var needsSignIn: Boolean
+        get() = prefs.getBoolean(K_NEEDS_SIGN_IN, false)
+        set(value) = prefs.edit().putBoolean(K_NEEDS_SIGN_IN, value).apply()
+
+    /** Perché serve di nuovo l'accesso (per esempio «La password dell'account è cambiata…»). */
+    var signInReason: String
+        get() = prefs.getString(K_SIGN_IN_REASON, "") ?: ""
+        set(value) = prefs.edit().putString(K_SIGN_IN_REASON, value).apply()
+
+    fun clearAccount() {
+        prefs.edit().remove(K_SERVER).remove(K_USER).remove(K_PASSWORD).remove(K_TOKEN).remove(K_NEEDS_SIGN_IN).remove(K_SIGN_IN_REASON).apply()
+    }
+
+    // ---------- profilo VPN ----------
+
+    var profile: VpnProfile?
+        get() = prefs.getString(K_PROFILE, null)?.let { runCatching { json.decodeFromString(VpnProfile.serializer(), it) }.getOrNull() }
+        set(value) = prefs.edit().putString(K_PROFILE, value?.let { json.encodeToString(VpnProfile.serializer(), it) }).apply()
+
+    fun privateKey(): String? = box.decrypt(prefs.getString(K_PRIVATE_KEY, null))
+
+    @SuppressLint("ApplySharedPref") // la chiave privata deve essere scritta subito
+    fun savePrivateKey(key: String?) {
+        prefs.edit().putString(K_PRIVATE_KEY, key?.let { box.encrypt(it) }).commit()
+    }
+
+    /** C'è una chiave salvata (senza decifrarla: niente Keystore sul thread principale). */
+    val hasPrivateKey: Boolean get() = prefs.contains(K_PRIVATE_KEY)
+
+    /** Il profilo è pronto per accendere il tunnel. */
+    val setupComplete: Boolean get() = profile?.isComplete(hasPrivateKey) == true
+
+    // ---------- impostazioni ----------
+
+    /** L'utente vuole la VPN accesa (per riaccenderla all'avvio del telefono e dopo un aggiornamento). */
+    var vpnWanted: Boolean
+        get() = prefs.getBoolean(K_VPN_WANTED, false)
+        set(value) = prefs.edit().putBoolean(K_VPN_WANTED, value).apply()
+
+    var exitWanted: Boolean
+        get() = prefs.getBoolean(K_EXIT, false)
+        set(value) = prefs.edit().putBoolean(K_EXIT, value).apply()
+
+    /** Ultimo server e codice proposti (dal file di configurazione), per il primo avvio. */
+    var setupServerHint: String
+        get() = prefs.getString(K_HINT_SERVER, "") ?: ""
+        set(value) = prefs.edit().putString(K_HINT_SERVER, value).apply()
+
+    var setupCodeHint: String?
+        get() = box.decrypt(prefs.getString(K_HINT_CODE, null))
+        set(value) = prefs.edit().putString(K_HINT_CODE, value?.takeIf { it.isNotEmpty() }?.let { box.encrypt(it) }).apply()
+
+    // ---------- PC seguiti e conosciuti ----------
+
+    fun followList(): FollowList = FollowList.fromLines(prefs.getString(K_FOLLOW, ""))
+
+    fun saveFollowList(list: FollowList) = prefs.edit().putString(K_FOLLOW, list.toLines()).apply()
+
+    fun knownPeers(): KnownPeers = KnownPeers.fromJson(prefs.getString(K_KNOWN, null))
+
+    fun saveKnownPeers(peers: KnownPeers) = prefs.edit().putString(K_KNOWN, peers.toJson()).apply()
+
+    // ---------- in arrivo ----------
+
+    fun pendingTexts(): List<PendingText> = readList(K_TEXTS, PendingText.serializer())
+
+    fun savePendingTexts(list: List<PendingText>) = writeList(K_TEXTS, PendingText.serializer(), list.takeLast(20))
+
+    fun pendingFiles(): List<PendingFile> = readList(K_FILES, PendingFile.serializer())
+
+    fun savePendingFiles(list: List<PendingFile>) = writeList(K_FILES, PendingFile.serializer(), list.takeLast(50))
+
+    private fun <T> readList(key: String, serializer: kotlinx.serialization.KSerializer<T>): List<T> =
+        prefs.getString(key, null)?.let { runCatching { json.decodeFromString(ListSerializer(serializer), it) }.getOrNull() } ?: emptyList()
+
+    private fun <T> writeList(key: String, serializer: kotlinx.serialization.KSerializer<T>, list: List<T>) =
+        prefs.edit().putString(key, json.encodeToString(ListSerializer(serializer), list)).apply()
+
+    // ---------- aggiornamenti ----------
+
+    /** La versione che si sta installando e le sue note: alla riapertura si dice «Fatto!». */
+    var updatingTo: String?
+        get() = prefs.getString(K_UPDATING_TO, null)
+        set(value) = prefs.edit().putString(K_UPDATING_TO, value).apply()
+
+    var updateNotes: String
+        get() = prefs.getString(K_UPDATE_NOTES, "") ?: ""
+        set(value) = prefs.edit().putString(K_UPDATE_NOTES, value).apply()
+
+    var lastUpdateCheckEpochMs: Long
+        get() = prefs.getLong(K_UPDATE_CHECK, 0)
+        set(value) = prefs.edit().putLong(K_UPDATE_CHECK, value).apply()
+
+    /** Dimentica tutto (uscita dall'account): account, profilo, chiave, PC seguiti e conosciuti, in arrivo. */
+    @SuppressLint("ApplySharedPref")
+    fun clearAll() {
+        prefs.edit().clear().commit()
+    }
+
+    private companion object {
+        const val K_SERVER = "account.server"
+        const val K_USER = "account.utente"
+        const val K_PASSWORD = "account.password"
+        const val K_TOKEN = "account.token"
+        const val K_NEEDS_SIGN_IN = "account.serveAccesso"
+        const val K_SIGN_IN_REASON = "account.motivoAccesso"
+        const val K_NOTIFICATION_TOKEN = "notifiche.gettone"
+        const val K_PROFILE = "vpn.profilo"
+        const val K_PRIVATE_KEY = "vpn.chiavePrivata"
+        const val K_VPN_WANTED = "vpn.voluta"
+        const val K_EXIT = "vpn.uscitaDaCasa"
+        const val K_HINT_SERVER = "avvio.server"
+        const val K_HINT_CODE = "avvio.codice"
+        const val K_FOLLOW = "pc.avvisi"
+        const val K_KNOWN = "pc.conosciuti"
+        const val K_TEXTS = "arrivo.testi"
+        const val K_FILES = "arrivo.file"
+        const val K_UPDATING_TO = "aggiornamento.versione"
+        const val K_UPDATE_NOTES = "aggiornamento.note"
+        const val K_UPDATE_CHECK = "aggiornamento.controllo"
+    }
+}

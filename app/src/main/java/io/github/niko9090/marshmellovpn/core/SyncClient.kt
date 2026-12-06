@@ -1,0 +1,341 @@
+package io.github.niko9090.marshmellovpn.core
+
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.BufferedSink
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
+
+/**
+ * Le chiamate HTTP del contratto rdpm-sync che servono all'app (stessi percorsi, JSON e intestazioni del client Windows).
+ * Bloccanti: si chiamano fuori dal thread principale. Nessuna logica di accesso qui (vedi [AccountSession]).
+ */
+class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
+    val baseUrl: String = ServerUrl.normalize(baseUrl)
+    private val base: HttpUrl = this.baseUrl.toHttpUrl()
+    private val quick: OkHttpClient = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+    private val transfer: OkHttpClient = http.newBuilder()
+        .callTimeout(30, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).writeTimeout(2, TimeUnit.MINUTES).build()
+
+    companion object {
+        const val DEVICE_HEADER = "X-Device-Name"
+        const val FILE_NAME_HEADER = "X-File-Name"
+        private val JSON_TYPE: MediaType = "application/json; charset=utf-8".toMediaType()
+        private val OCTET: MediaType = "application/octet-stream".toMediaType()
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** User-Agent di ogni chiamata (niente dati dell'utente). */
+        var userAgent: String = "marshmelloVPN-Android"
+
+        fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            // Mai da https a http per un reindirizzamento: il token viaggerebbe in chiaro.
+            .followSslRedirects(false)
+            .build()
+    }
+
+    // ---------- account ----------
+
+    /** Registra un account dall'app; il codice solo se il server lo chiede. */
+    fun register(username: String, authSecret: String, registrationCode: String?) {
+        val body = buildJsonObject {
+            put("username", username)
+            put("password", authSecret)
+            if (!registrationCode.isNullOrBlank()) put("registrationCode", registrationCode.trim())
+        }
+        send(quick, post("v1/register", body)).close()
+    }
+
+    /** Accesso: restituisce il token. */
+    fun login(username: String, authSecret: String, deviceName: String): String {
+        val body = buildJsonObject {
+            put("username", username)
+            put("password", authSecret)
+            put("deviceName", deviceName)
+        }
+        send(quick, post("v1/login", body)).use { r ->
+            val obj = parseObject(r)
+            return (obj["token"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                ?: throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+        }
+    }
+
+    /** Uscita: revoca il token (un 401 va bene, è già scaduto). */
+    fun logout(token: String) {
+        try {
+            send(quick, request("v1/logout", token).post(ByteArray(0).toRequestBody(null)).build()).close()
+        } catch (e: SyncServerException) {
+            if (e.status != 401) throw e
+        }
+    }
+
+    // ---------- dispositivi VPN ----------
+
+    /** Chiede la VPN per questo telefono: manda nome e chiave PUBBLICA; stesso telefono = stessa risposta. */
+    fun requestVpnDevice(token: String, name: String, publicKey: String): VpnGrant {
+        val body = buildJsonObject {
+            put("name", name)
+            put("publicKey", publicKey)
+        }
+        send(quick, request("v1/vpn/devices", token).post(body.toString().toRequestBody(JSON_TYPE)).build()).use { r ->
+            return try {
+                VpnGrant.parse(parseObject(r))
+            } catch (e: IllegalArgumentException) {
+                throw SyncServerException(r.code, "invalid_response", e.message ?: SyncErrorText.INVALID_RESPONSE)
+            }
+        }
+    }
+
+    /** I dispositivi del proprio account (`GET /v1/vpn/devices`): nome, indirizzo e chiave pubblica. */
+    fun listDevices(token: String): List<VpnDevice> {
+        send(quick, request("v1/vpn/devices", token).get().build()).use { r ->
+            val arr = parse(r) as? JsonArray ?: throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+            return arr.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val n = o.str("name") ?: return@mapNotNull null
+                VpnDevice(n, o.str("address") ?: "", o.str("publicKey") ?: "")
+            }
+        }
+    }
+
+    /** Toglie dalla rete un dispositivo del proprio account (`DELETE /v1/vpn/devices/{nome}`). */
+    fun deleteDevice(token: String, name: String) {
+        val url = base.newBuilder().addPathSegments("v1/vpn/devices").addPathSegment(name).build()
+        send(quick, authorized(url, token).delete().build()).close()
+    }
+
+    /** Rinomina un dispositivo del proprio account; restituisce il nome dato dal server. */
+    fun renameDevice(token: String, name: String, newName: String): String {
+        val url = base.newBuilder().addPathSegments("v1/vpn/devices").addPathSegment(name).addPathSegment("rename").build()
+        val body = buildJsonObject { put("name", newName) }
+        send(quick, authorized(url, token).post(body.toString().toRequestBody(JSON_TYPE)).build()).use { r ->
+            return runCatching { parseObject(r).str("name") }.getOrNull() ?: newName
+        }
+    }
+
+    /** Tutti i PC della VPN (`GET /v1/vpn/overview`). */
+    fun overview(token: String): List<DashboardDevice> {
+        send(quick, request("v1/vpn/overview", token).get().build()).use { r ->
+            try {
+                val devices = parseObject(r)["devices"] as? JsonArray ?: throw IllegalArgumentException()
+                return devices.map { el ->
+                    val d = el as JsonObject
+                    DashboardDevice(
+                        name = d.str("name") ?: throw IllegalArgumentException(),
+                        address = d.str("address") ?: throw IllegalArgumentException(),
+                        connected = (d["connected"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } ?: false,
+                        lastContact = d.str("lastContact")?.let { parseInstant(it) },
+                        deviceId = d.str("deviceId")?.takeIf { it.isNotEmpty() },
+                        owner = d.str("owner")?.takeIf { it.isNotEmpty() },
+                    )
+                }
+            } catch (e: SyncServerException) {
+                throw e
+            } catch (e: Exception) {
+                throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+            }
+        }
+    }
+
+    // ---------- file e testi ----------
+
+    /** Invia un file al PC [to] (un altro dispositivo dell'account); [device] è il nome di questo telefono nella VPN. */
+    fun sendFile(token: String, device: String, to: String, fileName: String, body: RequestBody) {
+        val url = base.newBuilder().addPathSegments("v1/vpn/files")
+            .addQueryParameter("to", to).addQueryParameter("name", fileName).build()
+        send(transfer, authorized(url, token).header(DEVICE_HEADER, device).post(body).build()).close()
+    }
+
+    fun sendBytes(token: String, device: String, to: String, fileName: String, bytes: ByteArray) =
+        sendFile(token, device, to, fileName, bytes.toRequestBody(OCTET))
+
+    fun listIncoming(token: String, device: String): List<IncomingFile> {
+        send(quick, request("v1/vpn/files", token).header(DEVICE_HEADER, device).get().build()).use { r ->
+            try {
+                val files = parseObject(r)["files"] as? JsonArray ?: throw IllegalArgumentException()
+                return files.map { el ->
+                    val f = el as JsonObject
+                    IncomingFile(
+                        id = f.str("id") ?: throw IllegalArgumentException(),
+                        from = f.str("from") ?: throw IllegalArgumentException(),
+                        fileName = f.str("name") ?: throw IllegalArgumentException(),
+                        size = (f["size"] as? JsonPrimitive)?.longOrNull ?: throw IllegalArgumentException(),
+                        createdUtc = f.str("createdUtc")?.let { parseInstant(it) },
+                    )
+                }
+            } catch (e: SyncServerException) {
+                throw e
+            } catch (e: Exception) {
+                throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+            }
+        }
+    }
+
+    /**
+     * Scarica il file: [sink] riceve il flusso e restituisce quanti byte ha scritto. Il server lo cancella solo a
+     * scaricamento finito. @throws IOException se arriva incompleto.
+     */
+    fun accept(token: String, device: String, file: IncomingFile, sink: (InputStream) -> Long) {
+        val url = base.newBuilder().addPathSegments("v1/vpn/files").addPathSegment(file.id).addPathSegment("accept").build()
+        send(transfer, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build()).use { r ->
+            val body = r.body ?: throw IOException("Risposta vuota.")
+            val written = try {
+                body.byteStream().use(sink)
+            } catch (e: InterruptedIOException) {
+                throw SyncUnreachableException(SyncErrorText.NO_ANSWER, e)
+            }
+            if (written != file.size) throw IOException("Il file è arrivato incompleto: riprova ad accettarlo.")
+        }
+    }
+
+    /** Scarica un testo («Invia testo» da un altro PC). */
+    fun acceptBytes(token: String, device: String, file: IncomingFile): ByteArray {
+        var data = ByteArray(0)
+        accept(token, device, file) { input -> input.readBytes().also { data = it }.size.toLong() }
+        return data
+    }
+
+    fun reject(token: String, device: String, file: IncomingFile) {
+        val url = base.newBuilder().addPathSegments("v1/vpn/files").addPathSegment(file.id).addPathSegment("reject").build()
+        send(quick, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build()).close()
+    }
+
+    // ---------- interni ----------
+
+    private fun request(path: String, token: String): Request.Builder = authorized(base.resolve(path)!!, token)
+
+    private fun authorized(url: HttpUrl, token: String): Request.Builder =
+        Request.Builder().url(url).header("Authorization", "Bearer $token").header("User-Agent", userAgent)
+
+    private fun post(path: String, body: JsonObject): Request =
+        Request.Builder().url(base.resolve(path)!!).header("User-Agent", userAgent)
+            .post(body.toString().toRequestBody(JSON_TYPE)).build()
+
+    /** Esegue la chiamata e traduce rete e codici HTTP nelle eccezioni del contratto. La risposta va chiusa. */
+    private fun send(client: OkHttpClient, request: Request): Response {
+        val response = try {
+            client.newCall(request).execute()
+        } catch (e: InterruptedIOException) {
+            throw SyncUnreachableException(SyncErrorText.NO_ANSWER, e)
+        } catch (e: IOException) {
+            throw SyncUnreachableException(SyncErrorText.UNREACHABLE, e)
+        }
+        if (response.code == 502 || response.code == 504) {
+            val code = response.code
+            response.close()
+            throw SyncUnreachableException("${SyncErrorText.SERVER_DOWN} (errore $code).", serverDown = true)
+        }
+        if (!response.isSuccessful) {
+            val raw = try {
+                response.body?.string() ?: ""
+            } catch (_: IOException) {
+                ""
+            } finally {
+                response.close()
+            }
+            throw error(response.code, raw)
+        }
+        return response
+    }
+
+    private fun parse(r: Response): JsonElement {
+        val text = try {
+            r.body?.string() ?: ""
+        } catch (e: InterruptedIOException) {
+            throw SyncUnreachableException(SyncErrorText.NO_ANSWER, e)
+        } catch (e: IOException) {
+            throw SyncUnreachableException(SyncErrorText.UNREACHABLE, e)
+        }
+        return try {
+            json.parseToJsonElement(text)
+        } catch (e: SerializationException) {
+            throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+        }
+    }
+
+    private fun parseObject(r: Response): JsonObject =
+        parse(r) as? JsonObject ?: throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+}
+
+/** L'errore del server dal corpo `{"error":"<codice>","message":"…","retryAfterSeconds":n}`. */
+internal fun error(status: Int, raw: String): SyncServerException {
+    var code = if (status == 401) "unauthorized" else "error"
+    var message = if (status == 401) "Accesso scaduto o rifiutato." else "Errore del server ($status)."
+    var retry: Int? = null
+    try {
+        val body = Json.parseToJsonElement(raw) as? JsonObject
+        body?.str("error")?.let { code = it }
+        body?.str("message")?.let { message = it }
+        retry = (body?.get("retryAfterSeconds") as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+    } catch (_: Exception) {
+        // corpo non JSON: restano i valori generici
+    }
+    if (code == "error" && status == 400) {
+        code = "bad_request"
+        message = ServerUrl.badRequestMessage(raw)
+    }
+    return SyncServerException(status, code, message, retry)
+}
+
+internal fun JsonObject.str(name: String): String? = (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** Data e ora ISO 8601 come le scrive .NET (con fuso o «Z»); null se non si legge. */
+fun parseInstant(text: String): Instant? = try {
+    OffsetDateTime.parse(text).toInstant()
+} catch (_: Exception) {
+    try {
+        Instant.parse(text)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Corpo per l'invio di un file letto a pezzi, con l'avanzamento in byte. */
+class StreamBody(
+    private val length: Long,
+    private val open: () -> InputStream,
+    private val progress: (Long) -> Unit = {},
+) : RequestBody() {
+    override fun contentType(): MediaType = "application/octet-stream".toMediaType()
+
+    override fun contentLength(): Long = length
+
+    override fun writeTo(sink: BufferedSink) {
+        open().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                sink.write(buffer, 0, n)
+                total += n
+                progress(total)
+            }
+        }
+    }
+}
+
+/** Un dispositivo VPN del proprio account, come lo elenca il server. */
+data class VpnDevice(val name: String, val address: String, val publicKey: String)

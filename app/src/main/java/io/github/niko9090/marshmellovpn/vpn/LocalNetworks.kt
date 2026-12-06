@@ -1,0 +1,95 @@
+package io.github.niko9090.marshmellovpn.vpn
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import io.github.niko9090.marshmellovpn.core.IpText
+import io.github.niko9090.marshmellovpn.core.PeerNetwork
+import io.github.niko9090.marshmellovpn.core.PeerProtocol
+import java.net.Inet4Address
+import java.util.concurrent.ConcurrentHashMap
+
+/** Una rete locale del telefono (Wi-Fi o cavo): indirizzo, lunghezza del prefisso e router. */
+data class LocalNet(val network: Network, val address: String, val prefix: Int, val gateway: String) {
+    val subnet: String get() = PeerProtocol.network(address, prefix) + "/" + prefix
+
+    /** Come la descrive il protocollo fra PC (Android non dice l'indirizzo fisico del router). */
+    fun toPeerNetwork(): PeerNetwork = PeerNetwork(PeerProtocol.networkId(subnet, gateway, null), subnet, gateway)
+}
+
+/**
+ * Le reti del telefono che non sono VPN, seguite con un callback di [ConnectivityManager]: servono per scegliere
+ * l'endpoint di casa, per accendere un PC nella stessa rete e per sapere quando la rete cambia.
+ */
+class LocalNetworks(context: Context) {
+    private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private val links = ConcurrentHashMap<Network, LinkProperties>()
+    private val localTransport = ConcurrentHashMap<Network, Boolean>()
+    private val listeners = mutableListOf<() -> Unit>()
+    private var registered = false
+
+    private val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val local = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (localTransport.put(network, local) != local) changed()
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+            val old = links.put(network, lp)
+            if (old?.linkAddresses != lp.linkAddresses || old?.routes != lp.routes) changed()
+        }
+
+        override fun onLost(network: Network) {
+            links.remove(network)
+            localTransport.remove(network)
+            changed()
+        }
+    }
+
+    /** Comincia a seguire le reti (una volta sola, per tutta la vita del processo). */
+    @Synchronized
+    fun start() {
+        if (registered) return
+        registered = true
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        try {
+            cm.registerNetworkCallback(request, callback)
+        } catch (_: RuntimeException) {
+            registered = false
+        }
+    }
+
+    fun addListener(listener: () -> Unit) = synchronized(listeners) { listeners.add(listener) }
+
+    private fun changed() {
+        val copy = synchronized(listeners) { listeners.toList() }
+        copy.forEach { runCatching { it() } }
+    }
+
+    /** Le reti Wi-Fi o via cavo con un indirizzo IPv4. */
+    fun current(): List<LocalNet> {
+        val result = mutableListOf<LocalNet>()
+        for ((network, lp) in links) {
+            if (localTransport[network] != true) continue
+            val gateway = lp.routes.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress ?: ""
+            for (la in lp.linkAddresses) {
+                val a = la.address as? Inet4Address ?: continue
+                if (a.isLoopbackAddress || a.isLinkLocalAddress) continue
+                val text = a.hostAddress ?: continue
+                if (!IpText.isIpv4(text)) continue
+                result.add(LocalNet(network, text, la.prefixLength, gateway))
+            }
+        }
+        return result
+    }
+
+    fun addresses(): List<String> = current().map { it.address }
+
+    fun peerNetworks(): List<PeerNetwork> = current().filter { it.gateway.isNotEmpty() }.map { it.toPeerNetwork() }
+}
