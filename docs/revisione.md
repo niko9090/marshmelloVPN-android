@@ -787,3 +787,56 @@ sbagliata.
   tolto dalle impostazioni di Android…».
 
 Dati personali: la stessa ricerca su tutti i 281 oggetti (anche il tag `v1.0.0` e `origin/main`) dà **0 risultati**.
+
+---
+
+## Ricontrollo 1.0.1
+
+Data: 6 dicembre 2026. Controllo mirato, in sola lettura e senza compilare, del commit `ff6bc21` (sopra `14904f1`).
+Le righe qui sotto sono quelle di `ff6bc21`.
+
+**Esito: pronta da pubblicare.** L'importante del «Controllo 1.0.1» è sistemato e non ci sono critici né importanti
+nuovi.
+
+### L'importante del «Controllo 1.0.1»
+
+**Sistemato.**
+- `disconnectLocked` segna `stoppedAt` dopo `setState(DOWN)` (`TunnelManager.kt:229`), cioè dopo lo `stopSelf()`
+  della libreria.
+- `connectLocked` (`:198-204`), entro 1,5 s da quello spegnimento, aspetta che il servizio vecchio si chiuda
+  (`LateClose.waitBeforeConnect`, `ExitWatch.kt:81`). Entro 10 s arma `switchedAt` (`armsAfterConnect`, `:87`), quindi
+  una chiusura tardiva passa dal rimedio (`TunnelManager.kt:121`) invece che dal ramo «spenta da fuori».
+- Sono coperti l'importazione e il cambio di account con la VPN accesa, «Registra di nuovo» e «Scollega» seguito subito
+  da «Collega».
+- Un collegamento a freddo (`stoppedAt = 0`) non aspetta e non arma niente, come voleva N7.
+
+### Problemi nuovi cercati
+
+- **Nessuna attesa sul thread principale e nessun blocco.** `connectLocked` si raggiunge solo da `connectIf`, che
+  lavora su `Dispatchers.IO` dentro il mutex (`:172-174`). Tutti i chiamanti sono sospesi o già su IO: `ViewModel`,
+  riquadro, avvio del telefono, «VPN sempre attiva». `Thread.sleep` (al massimo 1,5 s) tiene il mutex, ma:
+  - `onStateChange` e `VpnService.onDestroy` della libreria girano sul thread principale e non prendono il mutex,
+    quindi la chiusura del servizio vecchio può arrivare proprio durante l'attesa;
+  - il giro delle statistiche usa `tryLock`;
+  - gli altri aspettano al massimo qualche secondo (1,5 s più i 2 + 1 + 2 s del secondo tentativo di `apply`, nel caso
+    peggiore). Un «Scollega» durante l'attesa passa dopo il collegamento e lo spegne.
+- **Nessun ciclo di rimedi.** Resta la regola di un rimedio ogni 30 s (`recoveredAt`); il rimedio che riarma
+  `switchedAt` non può ripartire prima.
+- **Uno spegnimento vero da fuori non viene «rimediato».** Un'altra app VPN, o «Disconnetti» dalle impostazioni di
+  Android, tolgono il permesso: `VpnService.prepare != null`, quindi `shouldRecover` è falso e si va al ramo con il
+  testo. Restano solo gli spegnimenti da fuori che lasciano il permesso a noi (casi di sistema rari): entro 10 s da un
+  nostro spegnimento e riaccensione si rimettono su una volta. Accettabile.
+- **Notifica tolta al collegamento riuscito.** `onProblem(null)` alla fine di `connectLocked` (`:208`) →
+  `cancelVpnProblem` (`MarshmelloApp.kt:70`, `Notifications.kt:127-128`). M-1.0.1-b è sistemato.
+- **Testo del permesso perso.** «La VPN è stata spenta da Android o da un'altra app VPN (per esempio Tailscale)…»
+  (`VpnStop.kt:16-17`). M-1.0.1-c è sistemato.
+
+### Minori rimasti (non bloccano)
+
+- **Telefono molto lento.** Se il servizio vecchio non si chiude neanche in 1,5 s e la chiusura arriva **durante**
+  `apply` (fase `Starting`), il DOWN si ignora. La fase diventa `Up` con il tunnel giù finché la rete di sicurezza del
+  giro (`:poll`, `getState == DOWN`) non dice «problema» e riprova dopo 30 s. Si sistema da sola, con un avviso.
+- **M-1.0.1-a (vecchio dispositivo tolto per nome e non per chiave)** non è toccato: resta il caso raro descritto nel
+  «Controllo 1.0.1».
+
+Dati personali: la stessa ricerca su tutti i 332 oggetti dà **0 risultati**.
