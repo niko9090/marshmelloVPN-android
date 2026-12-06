@@ -68,6 +68,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Un handshake da questo istante in poi è una risposta al profilo attuale (preso prima di `setState`). */
     @Volatile private var handshakeFloor = 0L
     @Volatile private var reconfiguring = false
+    /** Rimedio in corso al tunnel spento dal servizio VPN vecchio (vedi `onStateChange`) e quando è partito l'ultimo. */
+    @Volatile private var recovering = false
+    @Volatile private var recoveredAt = 0L
     @Volatile private var fastPolling = false
     private var pollJob: Job? = null
     private var networkJob: Job? = null
@@ -82,6 +85,15 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         override fun onStateChange(newState: Tunnel.State) {
             // Spenta da fuori (un'altra VPN, Android): non va riaccesa all'avvio. Durante un cambio di profilo è normale.
             if (newState == Tunnel.State.DOWN && !reconfiguring && _state.value.phase == TunnelPhase.Up) {
+                // Subito dopo un cambio di profilo non è stato nessuno da fuori: è il servizio VPN vecchio di GoBackend che
+                // si chiude in ritardo e si porta via il tunnel nuovo. Si rimette su (al massimo una volta ogni 30 s).
+                val now = System.currentTimeMillis()
+                if (now - appliedAt < LATE_CLOSE_WINDOW_MS && now - recoveredAt > RECOVER_EVERY_MS) {
+                    recoveredAt = now
+                    recovering = true
+                    scope.launch { recoverAfterLateClose() }
+                    return
+                }
                 store.vpnWanted = false
                 stopPolling()
                 base = null
@@ -184,10 +196,25 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         }
         val error = mutex.withLock { if (base == null) null else reapply(on) }
         if (error != null) {
+            // GoBackend, se il cambio non riesce, rimette su il profilo di prima: la scelta salvata torna a quello che è
+            // davvero applicato (altrimenti interruttore spento con l'uscita ancora attiva, o il contrario).
+            if (isUp) store.exitWanted = exitApplied
             _notices.tryEmit("Non sono riuscito a cambiare l'uscita: $error")
-            return
         }
-        if (on) checkExit()
+    }
+
+    /**
+     * GoBackend cambia profilo spegnendo il suo servizio VPN e, se non si è ancora chiuso, lo riusa per il tunnel nuovo:
+     * quando poi il servizio vecchio si chiude, spegne anche il tunnel nuovo. Si lascia finire la chiusura e si rimette su
+     * lo stesso profilo (questa volta con un servizio nuovo).
+     */
+    private suspend fun recoverAfterLateClose() {
+        try {
+            delay(RECOVER_DELAY_MS)
+            mutex.withLock { if (base != null && isUp) reapply(exitApplied) }
+        } finally {
+            recovering = false
+        }
     }
 
     /** Dalla scelta della rete o dell'endpoint: rimette su il tunnel con il profilo giusto. Va chiamata col mutex. */
@@ -198,7 +225,15 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             val config = Config.parse(ByteArrayInputStream(plan.toWgQuick().toByteArray(Charsets.UTF_8)))
             reconfiguring = true
             val before = System.currentTimeMillis()
-            backend.setState(tunnel, Tunnel.State.UP, config)
+            try {
+                backend.setState(tunnel, Tunnel.State.UP, config)
+            } catch (e: BackendException) {
+                // Per cambiare profilo GoBackend spegne e riaccende il servizio VPN: se Android non lo fa ripartire entro
+                // 2 secondi (succede sui telefoni lenti) rimette su il profilo vecchio. Un secondo tentativo di solito va.
+                if (e.reason != BackendException.Reason.UNABLE_TO_START_VPN) throw e
+                Thread.sleep(RETRY_SWITCH_MS)
+                backend.setState(tunnel, Tunnel.State.UP, config)
+            }
             exitApplied = exit
             handshakeFloor = before
             appliedAt = System.currentTimeMillis()
@@ -219,7 +254,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
      * è rimasto giù, lo stato lo dice e si riprova più tardi: mai «Collegata» con il tunnel spento.
      */
     private fun reapply(exit: Boolean): String? {
-        val error = apply(exit) ?: return null
+        val error = apply(exit) ?: run {
+            // Con l'uscita il profilo nuovo va riprovato («Sto provando se Internet risponde…» non resta lì per sempre).
+            if (exit) scope.launch { checkExit() }
+            return null
+        }
         val down = runCatching { backend.getState(tunnel) == Tunnel.State.DOWN }.getOrDefault(true)
         if (down) lost(error)
         return error
@@ -289,7 +328,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         if (!mutex.tryLock()) return
         val stats = try {
             // Rete di sicurezza: «Collegata» ma il tunnel è giù (riaccensione non riuscita fuori dal nostro controllo).
-            if (isUp && base != null && backend.getState(tunnel) == Tunnel.State.DOWN) {
+            if (isUp && base != null && !recovering && backend.getState(tunnel) == Tunnel.State.DOWN) {
                 lost("il tunnel non è più acceso.")
                 return
             }
@@ -371,6 +410,14 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     }
 
     companion object {
+        /** Attesa prima di ritentare un cambio di profilo che Android non ha fatto in tempo ad accettare. */
+        private const val RETRY_SWITCH_MS = 1_000L
+
+        /** Un tunnel che cade entro questo tempo da un cambio di profilo è stato spento dal servizio VPN vecchio. */
+        private const val LATE_CLOSE_WINDOW_MS = 5_000L
+        private const val RECOVER_DELAY_MS = 700L
+        private const val RECOVER_EVERY_MS = 30_000L
+
         /** Accensione chiesta da Android (VPN sempre attiva): la gestisce l'Application. */
         fun setAlwaysOnHandler(handler: () -> Unit) {
             GoBackend.setAlwaysOnCallback { handler() }

@@ -392,3 +392,36 @@ Prove e build: `gradlew test assembleDebug lintDebug` (JDK 17 di Gradle, senza `
 - Non provato su un telefono: la regola dell'`http://` con la VPN vera e il Wi-Fi vero.
 
 Dati personali: stessa ricerca di prima su tutti i file del repository, nessun risultato.
+
+### Prova nell'emulatore (dopo N1–N4)
+
+Prova dell'APK di debug nell'emulatore Android 13 (AVD senza finestra), contro il server vero e con un account di prova
+creato apposta (poi cancellato dal coordinatore):
+- avvio senza errori; un file `.rdpmconfig` di esempio aperto con VIEW da un indirizzo `content://` mostra la conferma,
+  e «Annulla» non salva niente;
+- accesso con l'indirizzo `https://` del server, registrazione del telefono con il nome proposto, permessi delle
+  notifiche e della VPN, «Collegata» con il contatto col server, `ping 10.66.0.1` dal telefono: 3 risposte su 3;
+- la plancia mostra i PC della rete, con il telefono primo («In linea · sei qui»); il riquadro delle impostazioni rapide
+  c'è e segue lo stato;
+- «Esci e togli il telefono dalla rete»: sul server l'account di prova resta senza dispositivi VPN.
+
+**Bug trovato e corretto: l'uscita da casa** (`vpn/TunnelManager.kt`). Per cambiare profilo GoBackend spegne il suo
+servizio VPN e lo riaccende. Nell'emulatore carico questo ha dato due errori:
+- Android non ha fatto ripartire il servizio entro 2 secondi (`UNABLE_TO_START_VPN`). GoBackend allora ha rimesso su il
+  profilo vecchio, ma l'app aveva già salvato la scelta nuova: interruttore spento con l'uscita ancora attiva;
+- in un altro giro GoBackend ha riusato il servizio che si stava chiudendo. Quando poi la chiusura è arrivata, ha spento
+  anche il tunnel nuovo, e l'app l'ha preso per uno spegnimento da fuori: «VPN spenta».
+
+Correzioni:
+- per `UNABLE_TO_START_VPN` c'è un secondo tentativo dopo 1 secondo. Nella prova è servito anche alla riaccensione
+  dopo l'installazione;
+- se il cambio dell'uscita non riesce con il tunnel su, la scelta salvata torna a quella davvero applicata;
+- un tunnel che cade entro 5 secondi da un cambio di profilo viene rimesso su, al massimo una volta ogni 30 secondi.
+  Intanto il controllo del giro non lo dà per perso;
+- dopo ogni cambio di profilo con l'uscita accesa si riprova Internet, così «Sto provando…» non resta lì dopo un cambio
+  di rete o di endpoint.
+
+Il codice dipende da GoBackend e da Android, quindi non c'è una prova JVM. Verifica nell'emulatore: 5 cambi
+dell'uscita di fila, tutti con la VPN collegata, il testo giusto e il server raggiungibile. Il rimedio del tunnel
+chiuso in ritardo non è servito in quei 5 giri. Dopo la correzione: `gradlew test assembleDebug lintDebug` riuscito,
+99 prove su 99, lint 0 errori; APK di debug 15 722 839 byte.
