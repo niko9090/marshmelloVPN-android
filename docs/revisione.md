@@ -651,3 +651,51 @@ gli oggetti dà **0 risultati**; autori e committer con indirizzi `users.noreply
   «Scollega» dall'app o dal riquadro non succede.
 - **Correzione:** prima del rimedio controllare `VpnService.prepare(context) == null`, e far scattare il rimedio solo
   dopo un cambio di profilo con il tunnel già su (non dopo il primo collegamento).
+
+---
+
+## Quinto controllo
+
+Data: 6 dicembre 2026. Controllo mirato, in sola lettura e senza compilare, del commit `3e051b2` (N6 e N7). Le righe
+qui sotto sono quelle di `3e051b2`.
+
+**Esito: pronta da pubblicare.** N6 e N7 sono sistemati e non ci sono critici né importanti nuovi; restano due minori
+che non bloccano.
+
+### N6 e N7
+
+| Voce | Esito | Prove |
+|---|---|---|
+| N6 | **Sistemato** | Le regole sono in `ExitWatch.verdict` (`ExitWatch.kt:36-40`): dopo un collegamento o un cambio automatico una prova non riuscita dà `Retry` e non tocca mai `exitWanted`. Solo `User`, cioè la prova lanciata dal tocco (`TunnelManager.kt:214-220`, `reapply(on, User)`), può spegnere l'uscita (`:454-461`). Con `Retry` l'uscita resta applicata, lo stato è `NonRaggiungibile` («Uscita da casa: Internet non raggiungibile, riprovo…», `PlanciaText.kt:116`) e le nuove prove arrivano a 15 s, 30 s, 60 s, poi ogni 2 minuti (`ExitWatch.kt:32-33,42`; `TunnelManager.kt:463-474`). C'è una sola notifica (`exitNotified`, `setOnlyAlertOnce`, `Notifications.kt:127-138`), tolta quando la prova riesce (`:449-452`) o quando la VPN si ferma (`:419-432`). Un cambio automatico durante la prova chiesta dall'utente non le toglie il diritto di spegnere (`ExitWatch.mergeCause`). |
+| N7 | **Sistemato** | `TunnelManager.kt:107-109` con `LateClose.shouldRecover` (`ExitWatch.kt:67-68`): il rimedio scatta solo entro 5 s da un **nostro** cambio con il tunnel già su (`switchedAt` si aggiorna solo in `reapply`, `:281`, mai nel primo collegamento) e solo se il permesso VPN è ancora nostro (`VpnService.prepare(context) == null`). Se un'altra app VPN prende il posto, niente rimedio. Lo stesso dovrebbe valere per «Disconnetti» dalle impostazioni di Android, che toglie il permesso all'app (da verificare sul telefono). |
+
+### Coroutine, notifiche e batteria
+
+- **Nessun doppione e nessuna coroutine appesa.** `startExitCheck` (`:409-417`) ferma la prova in corso prima di
+  lanciarne un'altra, sotto `exitLock`. `stopExitWatch` (`:419-432`) è chiamato in ogni caso di spegnimento:
+  «Scollega» o cambio di account (`:206`), uscita spenta (`:214`), tunnel perso (`:298`), spegnimento da fuori
+  (`:120`). Dopo ogni attesa il giro esce se la VPN non è su o se l'uscita non è più applicata o voluta (`:473`); lo
+  stesso controllo c'è prima di ogni prova (`probeAfterHandshake`, `:480-490`).
+- **Batteria a posto.** Le prove ogni 2 minuti ci sono solo con la VPN su e l'uscita voluta e applicata. Si fermano con
+  la VPN e muoiono con il processo: niente `AlarmManager` né `WorkManager`, nulla che si risvegli da solo.
+- **Niente raffiche di notifiche.** Al massimo una per episodio, con un solo suono; un'altra arriva solo se Internet
+  era tornato e poi cade di nuovo.
+
+### Minori nuovi (non bloccano)
+
+- **N8. Con un portale del Wi-Fi la prova riparte da capo a ogni cambio di endpoint.**
+  - **Dove:** `TunnelManager.kt:444`; `poll` → `reapply` → `startExitCheck`.
+  - **Cosa:** senza handshake, il cambio di endpoint ogni ~20 s (comportamento di prima) fa ripartire la prova con
+    `failures = 0`: le attese non crescono mai oltre i primi passi e per 15 s di ogni giro lo stato è `InVerifica`. In
+    `InVerifica` l'interruttore è disabilitato (`VpnCard.kt:86`): spegnere l'uscita riesce solo negli intervalli,
+    mentre «Scollega» va sempre. La batteria non ne risente più di prima, perché i cambi di endpoint c'erano già, e
+    la notifica non si ripete.
+  - **Correzione:** lasciare attivo l'interruttore per spegnere anche in `InVerifica`, e/o mettere `InVerifica` solo
+    alla prima prova di un episodio.
+- **N9. Notifica rimasta dopo la morte del processo.**
+  - **Dove:** `Notifications.kt:127-138`, `exitNotified` vive solo in memoria.
+  - **Cosa:** se il processo muore con la notifica fuori, al riavvio nessuno la toglie finché non riesce una prova.
+  - **Correzione:** `cancelExitProblem()` in `AppGraph.start`.
+
+C2 regge ancora: un solo riferimento, nessuno stash, 244 oggetti raggiungibili = 244 totali. La stessa ricerca su tutti
+gli oggetti dà **0 risultati**; autori e committer con indirizzi `users.noreply.github.com`.
