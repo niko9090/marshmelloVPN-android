@@ -106,6 +106,16 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         get() = prefs.getBoolean(K_EXIT, false)
         set(value) = prefs.edit().putBoolean(K_EXIT, value).apply()
 
+    /** «Scambio automatico con Tailscale»: «Collega» spegne Tailscale, «Scollega» lo riaccende (acceso di base). */
+    var tailscaleSwap: Boolean
+        get() = prefs.getBoolean(K_TAILSCALE_SWAP, true)
+        set(value) = prefs.edit().putBoolean(K_TAILSCALE_SWAP, value).apply()
+
+    /** Tailscale l'abbiamo spento noi con «Collega»: va riacceso al prossimo «Scollega». */
+    var tailscalePaused: Boolean
+        get() = prefs.getBoolean(K_TAILSCALE_PAUSED, false)
+        set(value) = prefs.edit().putBoolean(K_TAILSCALE_PAUSED, value).apply()
+
     /** Ultimo server e codice proposti (dal file di configurazione), per il primo avvio. */
     var setupServerHint: String
         get() = prefs.getString(K_HINT_SERVER, "") ?: ""
@@ -181,6 +191,8 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_PRIVATE_KEY = "vpn.chiavePrivata"
         const val K_VPN_WANTED = "vpn.voluta"
         const val K_EXIT = "vpn.uscitaDaCasa"
+        const val K_TAILSCALE_SWAP = "vpn.scambioTailscale"
+        const val K_TAILSCALE_PAUSED = "vpn.tailscaleSpentoDaNoi"
         const val K_HINT_SERVER = "avvio.server"
         const val K_HINT_CODE = "avvio.codice"
         const val K_FOLLOW = "pc.avvisi"

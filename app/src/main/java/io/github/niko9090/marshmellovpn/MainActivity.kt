@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val vpnPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                         if (result.resultCode == Activity.RESULT_OK) vm.connect()
-                        else vm.say(VpnStop.PERMISSION_REFUSED)
+                        else vm.connectAbandoned(VpnStop.PERMISSION_REFUSED)
                     }
                     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                         if (uri != null) importFrom(uri, external = false)
@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
                     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
                     val connect = {
+                        // Prima Tailscale (scambio automatico), poi il permesso VPN: vedi AppViewModel.pauseOtherVpn.
+                        vm.pauseOtherVpn()
                         val ask = vm.graph.tunnel.permissionIntent()
                         if (ask == null) {
                             vm.connect()
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 vpnPermission.launch(ask)
                             } catch (_: Exception) {
-                                vm.say(VpnStop.PERMISSION_REFUSED)
+                                vm.connectAbandoned(VpnStop.PERMISSION_REFUSED)
                             }
                         }
                     }

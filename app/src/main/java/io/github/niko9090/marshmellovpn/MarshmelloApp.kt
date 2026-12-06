@@ -9,6 +9,7 @@ import io.github.niko9090.marshmellovpn.core.SyncClient
 import io.github.niko9090.marshmellovpn.data.Accounts
 import io.github.niko9090.marshmellovpn.data.Store
 import io.github.niko9090.marshmellovpn.vpn.LocalNetworks
+import io.github.niko9090.marshmellovpn.vpn.TailscaleBridge
 import io.github.niko9090.marshmellovpn.vpn.TunnelManager
 import io.github.niko9090.marshmellovpn.vpn.Waker
 import io.github.niko9090.marshmellovpn.work.Notifications
@@ -32,6 +33,7 @@ class AppGraph(app: Application) {
     val notifications = Notifications(app) { store.notificationToken }
     val networks = LocalNetworks(app)
     val tunnel = TunnelManager(app, store, networks)
+    val tailscale = TailscaleBridge(app, store, networks)
 
     /** Perché serve di nuovo l'accesso (null = non serve). */
     private val _signInNeeded = MutableStateFlow(if (store.needsSignIn) store.signInReason.ifEmpty { SIGN_IN_AGAIN } else null)
@@ -69,6 +71,7 @@ class AppGraph(app: Application) {
         notifications.createChannels()
         tunnel.onProblem = { text -> if (text != null) notifications.vpnProblem(text) else notifications.cancelVpnProblem() }
         tunnel.onExitProblem = { text -> if (text != null) notifications.exitProblem(text) else notifications.cancelExitProblem() }
+        tunnel.onStopped = { permissionLost -> tailscale.afterStop(permissionLost) }
         networks.start()
         poller.start(scope)
         // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.

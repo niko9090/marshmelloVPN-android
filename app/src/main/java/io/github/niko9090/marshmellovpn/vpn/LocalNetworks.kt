@@ -6,6 +6,8 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
+import android.os.Process
 import io.github.niko9090.marshmellovpn.core.IpText
 import io.github.niko9090.marshmellovpn.core.PeerNetwork
 import io.github.niko9090.marshmellovpn.core.PeerProtocol
@@ -90,6 +92,20 @@ class LocalNetworks(context: Context) {
     }
 
     fun addresses(): List<String> = current().map { it.address }
+
+    /**
+     * C'è una VPN accesa che non è la nostra (da Android 11 si riconosce la nostra dal proprietario della rete; prima
+     * vale qualsiasi VPN). Non ha effetti, al contrario di `VpnService.prepare`, che con il permesso già dato toglie il
+     * posto all'altra VPN.
+     */
+    @Suppress("DEPRECATION")
+    fun otherVpnActive(): Boolean = runCatching {
+        cm.allNetworks.any { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@any false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || caps.ownerUid != Process.myUid())
+        }
+    }.getOrDefault(false)
 
     fun peerNetworks(): List<PeerNetwork> = current().filter { it.gateway.isNotEmpty() }.map { it.toPeerNetwork() }
 }

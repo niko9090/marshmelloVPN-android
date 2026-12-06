@@ -213,6 +213,9 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                     snapshot, exit, vm.exitWanted,
                     onToggle = { if (vpnUp) vm.disconnect() else onConnect() },
                     onExit = { vm.setExit(it) },
+                    tailscaleInstalled = vm.tailscaleInstalled,
+                    tailscaleSwap = vm.tailscaleSwap,
+                    onTailscaleSwap = { vm.changeTailscaleSwap(it) },
                 )
             }
             vm.busy?.let { label ->

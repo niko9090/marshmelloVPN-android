@@ -1,5 +1,21 @@
 # Novità di marshmelloVPN per Android
 
+## 1.0.2
+
+**VPN**
+- Nel Wi-Fi di un'altra casa con la stessa rete del server (192.168.1.x è quella di molti router) la VPN si collegava e
+  poi si fermava. Adesso l'app usa l'endpoint di casa solo quando è sicura di essere a casa: dal Wi-Fi chiede al server,
+  al suo indirizzo di casa, se risponde con il suo certificato. Altrove usa quello su Internet.
+- L'endpoint non cambia più a ogni piccolo cambio della rete: solo quando cambi davvero rete (un altro Wi-Fi, dal Wi-Fi
+  al 5G). Passando dal Wi-Fi al 5G la VPN resta accesa da sola.
+- I cambi di endpoint e di «Uscita da casa» non lasciano più la VPN spenta: se Android la chiude subito dopo un cambio,
+  l'app la rimette su. Se succede tre volte in un minuto si ferma, lo dice e riprova più tardi.
+
+**Scambio automatico con Tailscale**
+- Nuova voce sotto «Uscita da casa», accesa di base, visibile solo con Tailscale installato: «Collega» chiede a
+  Tailscale di spegnersi e «Scollega» gli chiede di riaccendersi, perché Android tiene accesa una VPN sola. Se Tailscale
+  ha «VPN sempre attiva» nelle impostazioni VPN di Android lo scambio non può funzionare e l'app lo spiega.
+
 ## 1.0.1
 
 **VPN**

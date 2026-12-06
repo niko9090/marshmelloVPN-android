@@ -32,7 +32,10 @@ import io.github.niko9090.marshmellovpn.core.TunnelSnapshot
 import kotlinx.coroutines.delay
 import java.time.Instant
 
-/** La VPN: il marshmallow con la faccia dello stato, i dettagli, il grande pulsante e «Uscita da casa». */
+/**
+ * La VPN: il marshmallow con la faccia dello stato, i dettagli, il grande pulsante, «Uscita da casa» e, con Tailscale
+ * installato, «Scambio automatico con Tailscale».
+ */
 @Composable
 fun VpnCard(
     snapshot: TunnelSnapshot,
@@ -40,6 +43,9 @@ fun VpnCard(
     exitWanted: Boolean,
     onToggle: () -> Unit,
     onExit: (Boolean) -> Unit,
+    tailscaleInstalled: Boolean = false,
+    tailscaleSwap: Boolean = true,
+    onTailscaleSwap: (Boolean) -> Unit = {},
 ) {
     // Orologio: i tempi («40 secondi fa», «accesa da…») vanno avanti anche senza nuove statistiche.
     var now by remember { mutableStateOf(Instant.now()) }
@@ -84,6 +90,19 @@ fun VpnCard(
                     )
                 }
                 Switch(checked = exitWanted, onCheckedChange = onExit, enabled = !busy && exit != ExitState.InVerifica)
+            }
+            if (tailscaleInstalled) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Scambio automatico con Tailscale", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "«Collega» spegne Tailscale e «Scollega» lo riaccende: Android tiene accesa una VPN sola.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = tailscaleSwap, onCheckedChange = onTailscaleSwap)
+                }
             }
         }
     }

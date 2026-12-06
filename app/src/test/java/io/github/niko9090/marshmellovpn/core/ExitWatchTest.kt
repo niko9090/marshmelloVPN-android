@@ -63,16 +63,31 @@ class ExitWatchTest {
     }
 
     @Test
-    fun `rimedio dei 5 secondi - solo dopo un cambio di profilo nostro e con il permesso VPN`() {
-        // Il servizio vecchio di GoBackend che si chiude subito dopo un nostro cambio: si rimette su.
-        assertTrue(LateClose.shouldRecover(sinceSwitchMs = 100, sinceLastRecoveryMs = Long.MAX_VALUE, vpnPermission = true))
-        // Un'altra app VPN ha preso il posto (il permesso non è più nostro): non si riaccende.
-        assertFalse(LateClose.shouldRecover(sinceSwitchMs = 100, sinceLastRecoveryMs = Long.MAX_VALUE, vpnPermission = false))
-        // Troppo tardi dopo il cambio, o nessun cambio dopo il collegamento (sinceSwitch enorme): è uno spegnimento vero.
-        assertFalse(LateClose.shouldRecover(sinceSwitchMs = 5_000, sinceLastRecoveryMs = Long.MAX_VALUE, vpnPermission = true))
-        assertFalse(LateClose.shouldRecover(sinceSwitchMs = Long.MAX_VALUE, sinceLastRecoveryMs = Long.MAX_VALUE, vpnPermission = true))
-        // Al massimo un rimedio ogni 30 s.
-        assertFalse(LateClose.shouldRecover(sinceSwitchMs = 100, sinceLastRecoveryMs = 10_000, vpnPermission = true))
-        assertTrue(LateClose.shouldRecover(sinceSwitchMs = 100, sinceLastRecoveryMs = 30_001, vpnPermission = true))
+    fun `rimedio dei 5 secondi - una volta per ogni nostro cambio, con il permesso VPN`() {
+        fun verdict(since: Long = 100, switch: Long = 7, recovered: Long = 6, recent: Int = 0, permission: Boolean = true) =
+            LateClose.verdict(since, switch, recovered, recent, permission)
+        // Il servizio vecchio di GoBackend che si chiude subito dopo un nostro cambio: si rimette su, sempre (niente più
+        // limite globale di 30 s: con due cambi di rete di fila il secondo restava spento).
+        assertEquals(LateCloseVerdict.Recover, verdict())
+        assertEquals(LateCloseVerdict.Recover, verdict(recent = 2))
+        // Questo cambio è già stato rimediato (il rimedio è in corso): niente di nuovo.
+        assertEquals(LateCloseVerdict.AlreadyRecovering, verdict(recovered = 7))
+        // Tre rimedi in un minuto: basta, e lo si dice.
+        assertEquals(LateCloseVerdict.GiveUp, verdict(recent = 3))
+        // Un'altra app VPN (o «Disconnetti» di Android) ha preso il permesso: mai rimesso su.
+        assertEquals(LateCloseVerdict.Outside, verdict(permission = false))
+        assertEquals(LateCloseVerdict.Outside, verdict(permission = false, recent = 3))
+        // Troppo tardi dopo il cambio, o nessun cambio nostro (sinceSwitch enorme): è uno spegnimento vero.
+        assertEquals(LateCloseVerdict.Outside, verdict(since = 5_000))
+        assertEquals(LateCloseVerdict.Outside, verdict(since = Long.MAX_VALUE))
+        assertEquals(LateCloseVerdict.Outside, verdict(since = -1))
+    }
+
+    @Test
+    fun `rimedi dell'ultimo minuto`() {
+        val now = 1_000_000L
+        assertEquals(2, LateClose.recentCount(listOf(now - 70_000, now - 59_000, now - 1_000), now))
+        assertEquals(0, LateClose.recentCount(emptyList(), now))
+        assertTrue(LateClose.GIVE_UP_TEXT.contains("tre volte"))
     }
 }

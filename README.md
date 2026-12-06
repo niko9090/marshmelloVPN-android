@@ -50,8 +50,12 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   giallo con la bocca a «o» mentre si collega, rosso e triste se c'è un problema, grigio e addormentato da spenta.
   Salta quando lo stato cambia.
 - Indirizzo VPN, ultimo contatto col server, dati ricevuti e inviati, da quanto è accesa.
-- Sceglie da sola l'endpoint: quello di casa se il telefono è nella stessa rete del server, altrimenti quello su
-  Internet; lo risceglie quando cambia la rete e prova l'altro se il server non risponde entro 20 secondi.
+- Sceglie da sola l'endpoint: quello di casa solo quando è sicura di essere a casa, altrimenti quello su Internet. La
+  stessa rete 192.168.1.x non basta (ce l'hanno tante case): dal Wi-Fi chiede al server, al suo indirizzo di casa, se
+  risponde con il suo certificato. Risceglie solo quando cambi rete (un altro Wi-Fi, dal Wi-Fi al 5G) e prova l'altro
+  endpoint se il server non risponde entro 20 secondi.
+- I cambi di endpoint e di uscita non la lasciano mai spenta: se Android la chiude subito dopo un cambio, la rimette
+  su da sola (dopo tre volte in un minuto si ferma, lo dice e riprova più tardi).
 - **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. Quando la accendi, marshmelloVPN
   prova subito che Internet risponda passando dal server; se non risponde la spegne e lo dice. Dopo un collegamento o
   un cambio di rete invece non si spegne mai da sola (il traffico non esce dal Wi-Fi del momento senza che tu lo sappia):
@@ -59,6 +63,9 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   raggiungibile, riprovo…», manda una notifica e riprova finché non torna.
 - Funziona con «VPN sempre attiva» di Android, si riaccende dopo il riavvio del telefono se era accesa e ha il riquadro
   nelle impostazioni rapide.
+- **Scambio automatico con Tailscale** (si vede solo con Tailscale installato, acceso di base): Android tiene accesa
+  una VPN sola, quindi «Collega» chiede a Tailscale di spegnersi e «Scollega» gli chiede di riaccendersi. Se nelle
+  impostazioni VPN di Android Tailscale ha «VPN sempre attiva», lo scambio non può funzionare: va tolta.
 
 **Plancia dei PC**
 - Tutti i PC della rete, aggiornati ogni 30 secondi con l'app aperta, con la ricerca e «N di M PC in linea». Il
@@ -106,8 +113,10 @@ Il rilascio si fa con `.\scripts\release.ps1 -Version x.y.z`: versione, prove, A
 ## Struttura
 
 - `core` — logica pura provata sulla JVM: segreto di accesso, chiavi e profilo WireGuard, file `.rdpmconfig`, client
-  HTTP del server, protocollo fra PC e Wake-on-LAN, testi della plancia, aggiornamenti.
+  HTTP del server, scelta dell'endpoint e prova della rete di casa, scambio con Tailscale, protocollo fra PC e
+  Wake-on-LAN, testi della plancia, aggiornamenti.
 - `data` — salvataggi e segreti cifrati, account.
-- `vpn` — tunnel (GoBackend di WireGuard), reti del telefono, accensione dei PC, riavvio, riquadro rapido.
+- `vpn` — tunnel (GoBackend di WireGuard), reti del telefono, scambio con Tailscale, accensione dei PC, riavvio,
+  riquadro rapido.
 - `work` — giro ogni 30 secondi, file e testi, notifiche, aggiornamenti.
 - `ui` — schermate Compose.

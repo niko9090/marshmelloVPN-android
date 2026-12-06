@@ -145,11 +145,17 @@ object VpnEndpointChoice {
     /** Senza handshake dopo questo tempo dall'accensione si prova l'altro endpoint (pubblico ↔ LAN). */
     const val SWITCH_TIMEOUT_MS = 20_000L
 
-    /** Vero se uno degli indirizzi locali (IPv4 del Wi-Fi o del cavo) sta nella stessa /24 dell'IP di [lanEndpoint]. */
-    fun onServerLan(lanEndpoint: String?, localAddresses: Collection<String>): Boolean {
-        val ep = WireGuardConfig.parseEndpoint(lanEndpoint) ?: return false
-        val server = IpText.parseIpv4(ep.host) ?: return false
-        return localAddresses.any { a ->
+    /**
+     * Vero se uno degli indirizzi locali (IPv4 del Wi-Fi o del cavo) sta nella stessa /24 dell'IP di [lanEndpoint]. È solo
+     * un indizio: la stessa 192.168.1.x c'è in tante case (R1, vedi [EndpointPolicy]).
+     */
+    fun onServerLan(lanEndpoint: String?, localAddresses: Collection<String>): Boolean = matchingLocal(lanEndpoint, localAddresses) != null
+
+    /** L'indirizzo locale nella stessa /24 dell'IP di [lanEndpoint] (la rete da cui fare la prova di casa), o null. */
+    fun matchingLocal(lanEndpoint: String?, localAddresses: Collection<String>): String? {
+        val ep = WireGuardConfig.parseEndpoint(lanEndpoint) ?: return null
+        val server = IpText.parseIpv4(ep.host) ?: return null
+        return localAddresses.firstOrNull { a ->
             val b = IpText.parseIpv4(a)
             b != null && b[0] != 127 && b[0] == server[0] && b[1] == server[1] && b[2] == server[2]
         }

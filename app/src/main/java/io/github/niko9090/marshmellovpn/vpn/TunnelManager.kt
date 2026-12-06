@@ -7,11 +7,14 @@ import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
+import io.github.niko9090.marshmellovpn.core.EndpointPolicy
 import io.github.niko9090.marshmellovpn.core.ExitCheckCause
 import io.github.niko9090.marshmellovpn.core.ExitState
 import io.github.niko9090.marshmellovpn.core.ExitVerdict
 import io.github.niko9090.marshmellovpn.core.ExitWatch
+import io.github.niko9090.marshmellovpn.core.HomeProbe
 import io.github.niko9090.marshmellovpn.core.LateClose
+import io.github.niko9090.marshmellovpn.core.LateCloseVerdict
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.core.TunnelPlan
@@ -28,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,9 +50,10 @@ import java.net.Socket
 import java.time.Instant
 
 /**
- * Il tunnel WireGuard del telefono (GoBackend, in user space). Sceglie da solo l'endpoint di casa o quello pubblico e
- * lo cambia quando cambia la rete o quando dopo 20 secondi il server non ha risposto; con «Uscita da casa» manda tutto
- * il traffico al server e prova che Internet risponda, altrimenti la spegne e lo dice.
+ * Il tunnel WireGuard del telefono (GoBackend, in user space). Sceglie da solo l'endpoint di casa o quello pubblico: casa
+ * solo se dimostrata con [HomeProbe] (R1), di nuovo solo quando cambiano le reti locali (R2), e l'altro quando dopo 20
+ * secondi il server non ha risposto. Con «Uscita da casa» manda tutto il traffico al server e prova che Internet
+ * risponda. Un nostro cambio di profilo non lascia mai la VPN spenta (R3).
  */
 class TunnelManager(private val context: Context, private val store: Store, private val networks: LocalNetworks) {
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
@@ -74,9 +79,19 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Un handshake da questo istante in poi è una risposta al profilo attuale (preso prima di `setState`). */
     @Volatile private var handshakeFloor = 0L
     @Volatile private var reconfiguring = false
-    /** Rimedio in corso al tunnel spento dal servizio VPN vecchio (vedi `onStateChange`) e quando è partito l'ultimo. */
+    /** Rimedio in corso al tunnel spento dal servizio VPN vecchio (vedi `onStateChange`), il cambio rimediato e quando. */
     @Volatile private var recovering = false
-    @Volatile private var recoveredAt = 0L
+    @Volatile private var recoveredSwitch = -1L
+    private val recoveries = ArrayDeque<Long>()
+
+    /** Il numero dell'ultimo nostro cambio (R3: un rimedio per cambio) e il profilo che GoBackend ha su adesso. */
+    @Volatile private var switchId = 0L
+    @Volatile private var appliedConfig: Config? = null
+
+    /** Le reti locali per cui vale la scelta dell'endpoint (R2) e l'ultima prova di casa con la sua chiave (R1). */
+    @Volatile private var chosenFor: String? = null
+    @Volatile private var probedFor: String? = null
+    @Volatile private var probedOk = false
     /**
      * Quando è finito l'ultimo cambio di profilo fatto con il tunnel già su, o l'ultimo collegamento subito dopo un nostro
      * spegnimento (non un primo collegamento a freddo): vedi [LateClose].
@@ -105,6 +120,12 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** L'uscita da casa non raggiunge Internet: testo da notificare, oppure null per togliere la notifica. */
     @Volatile var onExitProblem: (String?) -> Unit = {}
 
+    /**
+     * La VPN si è spenta del tutto: «Scollega» dell'utente o spenta da fuori (per lo scambio con Tailscale). Riceve se il
+     * permesso VPN è passato a un'altra app.
+     */
+    @Volatile var onStopped: (permissionLost: Boolean) -> Unit = {}
+
     private val tunnel = object : Tunnel {
         override fun getName(): String = VpnDefaults.TUNNEL_NAME
 
@@ -114,15 +135,29 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             if (newState == Tunnel.State.DOWN && !reconfiguring && _state.value.phase == TunnelPhase.Up) {
                 // Subito dopo un nostro cambio di profilo (con il tunnel già su), o un collegamento che segue di poco un
                 // nostro spegnimento, non è stato nessuno da fuori: è il servizio VPN vecchio di GoBackend che si chiude in
-                // ritardo e si porta via il tunnel nuovo. Si rimette su, ma non se il permesso VPN è passato a un'altra app
-                // (N7) e al massimo una volta ogni 30 s.
+                // ritardo e si porta via il tunnel nuovo. Si rimette su, una volta per cambio (R3), ma non se il permesso
+                // VPN è passato a un'altra app (N7); dopo tre rimedi in un minuto ci si arrende e lo si dice.
                 val now = System.currentTimeMillis()
-                val permission = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
-                if (LateClose.shouldRecover(now - switchedAt, now - recoveredAt, permission)) {
-                    recoveredAt = now
-                    recovering = true
-                    scope.launch { recoverAfterLateClose() }
-                    return
+                // Con un'altra VPN già accesa il permesso è suo: allora niente `prepare`, che glielo toglierebbe.
+                val permission = !networks.otherVpnActive() && runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
+                val recent = synchronized(recoveries) { LateClose.recentCount(recoveries, now) }
+                when (LateClose.verdict(now - switchedAt, switchId, recoveredSwitch, recent, permission)) {
+                    LateCloseVerdict.Recover -> {
+                        recoveredSwitch = switchId
+                        synchronized(recoveries) {
+                            recoveries.addLast(now)
+                            while (recoveries.size > LateClose.MAX_RECOVERIES) recoveries.removeFirst()
+                        }
+                        recovering = true
+                        scope.launch { recoverAfterLateClose() }
+                        return
+                    }
+                    LateCloseVerdict.AlreadyRecovering -> return
+                    LateCloseVerdict.GiveUp -> {
+                        lost(LateClose.GIVE_UP_TEXT)
+                        return
+                    }
+                    LateCloseVerdict.Outside -> Unit
                 }
                 // Se il permesso VPN non è più nostro (un'altra app VPN, per esempio Tailscale con «VPN sempre attiva», oppure
                 // «Disconnetti» nelle impostazioni di Android) si dice che cosa controllare; il motivo resta anche nella
@@ -131,11 +166,13 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 store.vpnWanted = false
                 stopPolling()
                 base = null
+                appliedConfig = null
                 _state.value = TunnelSnapshot(TunnelPhase.Error, error = notice.text)
                 _exit.value = ExitState.Spenta
                 stopExitWatch()
                 _notices.tryEmit(notice.text)
                 if (notice.notify) onProblem(notice.text)
+                onStopped(!permission)
             }
         }
     }
@@ -191,17 +228,21 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         val problems = config.validate()
         if (problems.isNotEmpty()) return fail(problems.first())
         base = config
-        useLan = VpnEndpointChoice.onServerLan(config.lanEndpoint, networks.addresses())
-        _state.value = TunnelSnapshot(TunnelPhase.Starting, profile.shortAddress, usingLan = useLan)
+        _state.value = TunnelSnapshot(TunnelPhase.Starting, profile.shortAddress)
+        // R1: l'endpoint di casa solo se dimostrato (prova dal Wi-Fi, al massimo 3 s); la scelta vale per queste reti.
+        val locals = networks.current()
+        chosenFor = localKey(locals)
+        val lan = provenHome(config, locals)
+        _state.update { it.copy(usingLan = lan) }
         // Subito dopo un nostro spegnimento il servizio VPN vecchio di GoBackend può non essersi ancora chiuso: si aspetta,
         // altrimenti la libreria lo riusa e quando si chiude si porta via il tunnel nuovo.
         val sinceStop = System.currentTimeMillis() - stoppedAt
         val wait = LateClose.waitBeforeConnect(sinceStop)
         if (wait > 0) Thread.sleep(wait)
-        val error = apply(store.exitWanted)
+        val error = apply(store.exitWanted, lan)
         if (error != null) return fail(error)
         // Se si chiude lo stesso in ritardo, il rimedio di LateClose lo rimette su invece di dire «spenta da fuori».
-        if (LateClose.armsAfterConnect(sinceStop)) switchedAt = System.currentTimeMillis()
+        if (LateClose.armsAfterConnect(sinceStop)) markSwitch()
         store.vpnWanted = true
         _state.value = TunnelSnapshot(TunnelPhase.Up, profile.shortAddress, startedAt = Instant.now(), usingLan = useLan)
         startPolling()
@@ -229,9 +270,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             stoppedAt = System.currentTimeMillis()
         }
         base = null
+        appliedConfig = null
         _state.value = TunnelSnapshot()
         _exit.value = ExitState.Spenta
         stopExitWatch()
+        if (byUser) onStopped(false)
     }
 
     /** «Uscita da casa»: si ricorda la scelta e, se la VPN è accesa, cambia subito il profilo. */
@@ -245,9 +288,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             return
         }
         // Solo questa prova (subito dopo il tocco dell'utente) può spegnere l'uscita se Internet non risponde.
-        val error = mutex.withLock { if (base == null) null else reapply(on, ExitCheckCause.User) }
+        val error = mutex.withLock { if (base == null) null else reapply(on, cause = ExitCheckCause.User) }
         if (error != null) {
-            // GoBackend, se il cambio non riesce, rimette su il profilo di prima: la scelta salvata torna a quello che è
+            // Se il cambio non riesce si rimette su il profilo di prima (R3): la scelta salvata torna a quello che è
             // davvero applicato (altrimenti interruttore spento con l'uscita ancora attiva, o il contrario).
             if (isUp) store.exitWanted = exitApplied
             _notices.tryEmit("Non sono riuscito a cambiare l'uscita: $error")
@@ -268,28 +311,43 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         }
     }
 
-    /** Dalla scelta della rete o dell'endpoint: rimette su il tunnel con il profilo giusto. Va chiamata col mutex. */
-    private fun apply(exit: Boolean): String? {
+    /**
+     * Mette su il tunnel con l'endpoint [lan] e l'uscita [exit]. Va chiamata col mutex. Con il tunnel già su (un cambio di
+     * profilo, R3): prima giù, poi l'attesa che il servizio VPN vecchio di GoBackend si chiuda (come per «Collega»), poi
+     * su; altrimenti la libreria riusa il servizio che si sta chiudendo e la chiusura si porta via il tunnel nuovo. Se il
+     * profilo nuovo non sale si rimette quello di prima: un nostro cambio non lascia mai la VPN spenta.
+     */
+    private fun apply(exit: Boolean, lan: Boolean = useLan): String? {
         val b = base ?: return "Profilo mancante."
-        val plan = TunnelPlan.build(b, useLan, exit)
+        val plan = TunnelPlan.build(b, lan, exit)
         return try {
             val config = Config.parse(ByteArrayInputStream(plan.toWgQuick().toByteArray(Charsets.UTF_8)))
             reconfiguring = true
+            val previous = if (runCatching { backend.getState(tunnel) == Tunnel.State.UP }.getOrDefault(false)) appliedConfig else null
+            if (previous != null) {
+                backend.setState(tunnel, Tunnel.State.DOWN, null)
+                stoppedAt = System.currentTimeMillis()
+                Thread.sleep(LateClose.SETTLE_MS)
+            }
             val before = System.currentTimeMillis()
             try {
-                backend.setState(tunnel, Tunnel.State.UP, config)
-            } catch (e: BackendException) {
-                // Per cambiare profilo GoBackend spegne e riaccende il servizio VPN: se Android non lo fa ripartire entro
-                // 2 secondi (succede sui telefoni lenti) rimette su il profilo vecchio. Un secondo tentativo di solito va.
-                if (e.reason != BackendException.Reason.UNABLE_TO_START_VPN) throw e
-                Thread.sleep(RETRY_SWITCH_MS)
-                backend.setState(tunnel, Tunnel.State.UP, config)
+                up(config)
+            } catch (e: Exception) {
+                if (previous != null && runCatching { up(previous) }.isSuccess) {
+                    // Di nuovo su con il profilo di prima: la rete di sicurezza dei 20 secondi riparte da qui.
+                    handshakeFloor = before
+                    appliedAt = System.currentTimeMillis()
+                    _state.update { if (it.phase == TunnelPhase.Up) it.copy(lastHandshake = null) else it }
+                }
+                throw e
             }
+            appliedConfig = config
+            useLan = lan
             exitApplied = exit
             handshakeFloor = before
             appliedAt = System.currentTimeMillis()
             _exit.value = if (exit) ExitState.InVerifica else ExitState.Spenta
-            _state.update { if (it.phase == TunnelPhase.Up) it.copy(usingLan = useLan, lastHandshake = null) else it }
+            _state.update { if (it.phase == TunnelPhase.Up) it.copy(usingLan = lan, lastHandshake = null) else it }
             null
         } catch (e: BackendException) {
             explain(e)
@@ -301,12 +359,26 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     }
 
     /**
+     * Accende il tunnel con [config]. Se Android non fa ripartire il servizio VPN entro 2 secondi (succede sui telefoni
+     * lenti) GoBackend rinuncia: un secondo tentativo di solito va.
+     */
+    private fun up(config: Config) {
+        try {
+            backend.setState(tunnel, Tunnel.State.UP, config)
+        } catch (e: BackendException) {
+            if (e.reason != BackendException.Reason.UNABLE_TO_START_VPN) throw e
+            Thread.sleep(RETRY_SWITCH_MS)
+            backend.setState(tunnel, Tunnel.State.UP, config)
+        }
+    }
+
+    /**
      * Rimette su il tunnel fuori da `connect` (rete, endpoint, uscita). Va chiamata col mutex. Se non riesce e il tunnel
      * è rimasto giù, lo stato lo dice e si riprova più tardi: mai «Collegata» con il tunnel spento.
      */
-    private fun reapply(exit: Boolean, cause: ExitCheckCause = ExitCheckCause.Automatic): String? {
-        val error = apply(exit) ?: run {
-            switchedAt = System.currentTimeMillis()
+    private fun reapply(exit: Boolean, lan: Boolean = useLan, cause: ExitCheckCause = ExitCheckCause.Automatic): String? {
+        val error = apply(exit, lan) ?: run {
+            markSwitch()
             // Con l'uscita il profilo nuovo va riprovato («Sto provando se Internet risponde…» non resta lì per sempre).
             if (exit) startExitCheck(cause)
             return null
@@ -320,6 +392,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     private fun lost(reason: String) {
         stopPolling()
         base = null
+        appliedConfig = null
         val message = "La VPN si è spenta: $reason"
         _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
         _exit.value = ExitState.Spenta
@@ -397,36 +470,69 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             if (it.phase != TunnelPhase.Up) it
             else it.copy(lastHandshake = hs?.let(Instant::ofEpochMilli), rxBytes = stats.totalRx(), txBytes = stats.totalTx(), usingLan = useLan)
         }
-        // Nessuna risposta dal server da 20 secondi con questo endpoint: provo l'altro (casa ↔ Internet).
+        // Rete di sicurezza: nessuna risposta dal server da 20 secondi con questo endpoint, provo l'altro (casa ↔ Internet).
         val b = base ?: return
-        val noAnswer = hs == null || hs < handshakeFloor
-        // Senza keepalive e senza traffico l'handshake non arriva mai: lì l'assenza di risposta non vuol dire niente.
-        if (noAnswer && b.lanEndpoint.isNotEmpty() && b.persistentKeepalive > 0 &&
-            System.currentTimeMillis() - appliedAt >= VpnEndpointChoice.SWITCH_TIMEOUT_MS
-        ) {
-            mutex.withLock {
-                if (base != null && isUp) {
-                    useLan = !useLan
-                    reapply(exitApplied)
-                }
-            }
+        val seen = hs != null && hs >= handshakeFloor
+        val hint = VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses())
+        if (EndpointPolicy.shouldToggle(useLan, hint, seen, System.currentTimeMillis() - appliedAt, b.lanEndpoint.isNotEmpty(), b.persistentKeepalive > 0)) {
+            mutex.withLock { if (base != null && isUp) reapply(exitApplied, !useLan) }
         }
     }
 
-    /** La rete è cambiata: aspetto che si assesti, poi riscelgo l'endpoint. */
+    /** Un nostro cambio di profilo è finito: da qui partono i 5 secondi di [LateClose], con un numero nuovo. */
+    private fun markSwitch() {
+        switchedAt = System.currentTimeMillis()
+        switchId++
+    }
+
+    /** La chiave delle reti locali: rete (cambia a ogni nuovo collegamento al Wi-Fi), indirizzo, prefisso e router. */
+    private fun localKey(locals: List<LocalNet>): String =
+        EndpointPolicy.networkKey(locals.map { "${it.network}/${it.address}/${it.prefix}/${it.gateway}" })
+
+    /**
+     * R1: l'endpoint di casa solo con la stessa barra 24 e la prova di [HomeProbe] riuscita, fatta dal Wi-Fi o dal cavo
+     * (la `socketFactory` di quella rete, mai il tunnel). Il risultato vale finché non cambiano le reti locali, il server
+     * o l'endpoint di casa.
+     */
+    private fun provenHome(b: WireGuardConfig, locals: List<LocalNet>): Boolean {
+        val local = VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address })
+        return EndpointPolicy.choose(hint = local != null) {
+            val key = localKey(locals) + "#" + b.lanEndpoint + "#" + store.serverUrl
+            if (probedFor == key) return@choose probedOk
+            val net = locals.firstOrNull { it.address == local }
+            val url = HomeProbe.healthUrl(store.serverUrl)
+            val ip = WireGuardConfig.parseEndpoint(b.lanEndpoint)?.host
+            val ok = net != null && url != null && ip != null && HomeProbe.check(url, ip, net.network.socketFactory)
+            probedOk = ok
+            probedFor = key
+            ok
+        }
+    }
+
+    /**
+     * La rete è cambiata: aspetto che si assesti, poi decido con [EndpointPolicy] (R2). Con le stesse reti locali
+     * l'endpoint resta; con reti diverse (un altro Wi-Fi, dal Wi-Fi al 5G) si sceglie di nuovo con la prova di casa, fatta
+     * fuori dal mutex perché può durare fino a 3 secondi.
+     */
     private fun onNetworkChanged() {
         if (!isUp) return
         networkJob?.cancel()
         networkJob = scope.launch {
             delay(2_000)
+            val b = base ?: return@launch
+            if (!isUp) return@launch
+            val locals = networks.current()
+            val key = localKey(locals)
+            val changed = key != chosenFor
+            val hint = VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address }) != null
+            val lan = EndpointPolicy.afterNetworkChange(useLan, changed, hint) { provenHome(b, locals) }
+            ensureActive()
             mutex.withLock {
-                val b = base ?: return@withLock
-                if (!isUp) return@withLock
-                val lan = VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses())
-                if (lan != useLan) {
-                    useLan = lan
-                    reapply(exitApplied)
-                }
+                if (base !== b || !isUp || !changed) return@withLock
+                // Le reti sono cambiate ancora durante la prova: decide il giro dopo.
+                if (localKey(networks.current()) != key) return@withLock
+                chosenFor = key
+                if (lan != useLan) reapply(exitApplied, lan)
             }
         }
     }

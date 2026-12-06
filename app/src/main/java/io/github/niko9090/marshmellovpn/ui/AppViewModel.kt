@@ -21,6 +21,7 @@ import io.github.niko9090.marshmellovpn.data.SignInRequest
 import io.github.niko9090.marshmellovpn.work.TransferProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +79,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _transfer = MutableStateFlow<TransferProgress?>(null)
     val transfer: StateFlow<TransferProgress?> = _transfer.asStateFlow()
     var exitWanted by mutableStateOf(store.exitWanted)
+        private set
+
+    /** «Scambio automatico con Tailscale»: la voce si vede solo con Tailscale installato. */
+    var tailscaleInstalled by mutableStateOf(false)
+        private set
+    var tailscaleSwap by mutableStateOf(store.tailscaleSwap)
         private set
     var followed by mutableStateOf(store.followList().names)
         private set
@@ -296,9 +303,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- VPN ----------
 
-    fun connect() = work(null) {
-        graph.tunnel.connect()?.let { say(it) }
+    /**
+     * «Collega» dell'utente, prima di chiedere il permesso VPN: con lo scambio automatico Tailscale si spegne (R4). Va
+     * prima di `VpnService.prepare`, che con il permesso già dato toglie subito il posto all'altra VPN.
+     */
+    fun pauseOtherVpn() = graph.tailscale.beforeUserConnect()
+
+    fun connect() = work(if (graph.tailscale.remainingWait() > 0) "Spengo Tailscale…" else null) {
+        delay(graph.tailscale.remainingWait())
+        val error = graph.tunnel.connect()
+        if (error != null) {
+            say(error)
+            // Non collegata: Tailscale, se l'avevamo spento, si riaccende.
+            graph.tailscale.afterStop(permissionLost = false)
+        }
         graph.poller.refreshNow()
+    }
+
+    /** Il permesso VPN è stato rifiutato (o la finestra non si è aperta): lo si dice e Tailscale torna com'era. */
+    fun connectAbandoned(text: String) {
+        say(text)
+        graph.tailscale.afterStop(permissionLost = false)
+    }
+
+    fun changeTailscaleSwap(on: Boolean) {
+        store.tailscaleSwap = on
+        tailscaleSwap = on
     }
 
     fun disconnect() = work(null) { graph.tunnel.disconnect() }
@@ -313,6 +343,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun syncExitFromStore() {
         exitWanted = store.exitWanted
+        tailscaleSwap = store.tailscaleSwap
+        tailscaleInstalled = graph.tailscale.installed()
     }
 
     fun refresh() = graph.poller.refreshNow()

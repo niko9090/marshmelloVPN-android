@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -68,15 +69,28 @@ class VpnTileService : TileService() {
             g.scope.launch(Dispatchers.IO) { runCatching { g.tunnel.disconnect() } }
             return
         }
-        if (!g.store.setupComplete || g.tunnel.permissionIntent() != null) {
+        if (!g.store.setupComplete) {
+            openApp()
+            return
+        }
+        // Prima Tailscale (scambio automatico), poi il permesso VPN: con il permesso già dato Android toglie subito il posto
+        // all'altra VPN.
+        g.tailscale.beforeUserConnect()
+        if (g.tunnel.permissionIntent() != null) {
+            g.tailscale.afterStop(permissionLost = false)
             openApp()
             return
         }
         g.scope.launch(Dispatchers.IO) {
             try {
-                g.tunnel.connect()?.let { g.notifications.vpnProblem(it) }
+                delay(g.tailscale.remainingWait())
+                g.tunnel.connect()?.let {
+                    g.notifications.vpnProblem(it)
+                    g.tailscale.afterStop(permissionLost = false)
+                }
             } catch (e: Exception) {
                 g.notifications.vpnProblem(e.message ?: "errore imprevisto")
+                g.tailscale.afterStop(permissionLost = false)
             }
         }
     }

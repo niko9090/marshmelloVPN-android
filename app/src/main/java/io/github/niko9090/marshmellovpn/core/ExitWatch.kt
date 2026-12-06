@@ -46,28 +46,65 @@ object ExitWatch {
         if (running == ExitCheckCause.User || requested == ExitCheckCause.User) ExitCheckCause.User else ExitCheckCause.Automatic
 }
 
+/** Che cosa fare quando il tunnel cade subito dopo un nostro cambio. */
+enum class LateCloseVerdict {
+    /** Il servizio VPN vecchio si è chiuso in ritardo: si rimette su. */
+    Recover,
+
+    /** Questo cambio si sta già rimettendo su. */
+    AlreadyRecovering,
+
+    /** Tre rimedi in un minuto: basta, e lo si dice. */
+    GiveUp,
+
+    /** Spenta da fuori (Android, un'altra app VPN): non si riaccende. */
+    Outside,
+}
+
 /**
  * Il tunnel è caduto senza che l'abbiamo chiesto (N7 della revisione). GoBackend, per cambiare profilo, spegne il suo
  * servizio VPN e a volte riusa quello che si sta chiudendo: quando la chiusura arriva, spegne anche il tunnel nuovo.
  * Solo quel caso si rimedia; uno spegnimento di Android o un'altra app VPN no.
+ *
+ * R3 (1.0.2): l'app non si spegne mai da sola. Ogni nostro cambio ha un numero; una chiusura entro 5 s da un cambio si
+ * rimedia sempre, una volta per cambio (prima c'era un limite globale di un rimedio ogni 30 s, e con due cambi di rete
+ * di fila il secondo restava spento). Ci si arrende solo dopo tre rimedi in un minuto.
  */
 object LateClose {
     /** Entro quanto da un nostro cambio di profilo (con il tunnel già su) la caduta è del servizio vecchio. */
     const val WINDOW_MS = 5_000L
 
-    /** Al massimo un rimedio ogni tanto (niente lotta con chi spegne davvero). */
-    const val EVERY_MS = 30_000L
+    /** Al massimo [MAX_RECOVERIES] rimedi in [RECOVERY_SPAN_MS], poi ci si arrende (niente lotta senza fine). */
+    const val MAX_RECOVERIES = 3
+    const val RECOVERY_SPAN_MS = 60_000L
+
+    /** Il motivo quando ci si arrende (dopo «La VPN si è spenta: »); poi si riprova più tardi come per ogni caduta. */
+    const val GIVE_UP_TEXT = "Android l'ha chiusa tre volte in un minuto subito dopo un cambio di rete o di uscita. " +
+        "Riprovo fra 30 secondi; se continua, premi «Scollega» e poi «Collega»."
 
     /**
-     * @param sinceSwitchMs da quanto è finito l'ultimo cambio di profilo fatto con il tunnel già su (non il primo
-     *   collegamento); [Long.MAX_VALUE] se non ce n'è stato uno.
-     * @param vpnPermission il permesso VPN è ancora nostro (`VpnService.prepare` restituisce null): se un'altra app VPN
-     *   ha preso il posto, non lo è più.
+     * @param sinceSwitchMs da quanto è finito l'ultimo nostro cambio ([Long.MAX_VALUE] se non ce n'è stato uno)
+     * @param switchId il numero dell'ultimo nostro cambio
+     * @param recoveredSwitchId il numero del cambio rimediato per ultimo
+     * @param recentRecoveries i rimedi nell'ultimo minuto ([recentCount])
+     * @param vpnPermission il permesso VPN è ancora nostro (`VpnService.prepare` restituisce null)
      */
-    fun shouldRecover(sinceSwitchMs: Long, sinceLastRecoveryMs: Long, vpnPermission: Boolean): Boolean =
-        vpnPermission && sinceSwitchMs < WINDOW_MS && sinceLastRecoveryMs > EVERY_MS
+    fun verdict(sinceSwitchMs: Long, switchId: Long, recoveredSwitchId: Long, recentRecoveries: Int, vpnPermission: Boolean): LateCloseVerdict =
+        when {
+            !vpnPermission -> LateCloseVerdict.Outside
+            sinceSwitchMs !in 0 until WINDOW_MS -> LateCloseVerdict.Outside
+            switchId == recoveredSwitchId -> LateCloseVerdict.AlreadyRecovering
+            recentRecoveries >= MAX_RECOVERIES -> LateCloseVerdict.GiveUp
+            else -> LateCloseVerdict.Recover
+        }
 
-    /** Dopo un nostro spegnimento, il tempo per lasciar chiudere il servizio VPN vecchio di GoBackend prima di riaccendere. */
+    /** Quanti dei rimedi in [times] sono dell'ultimo minuto. */
+    fun recentCount(times: Collection<Long>, now: Long): Int = times.count { now - it in 0 until RECOVERY_SPAN_MS }
+
+    /**
+     * Dopo un nostro spegnimento, il tempo per lasciar chiudere il servizio VPN vecchio di GoBackend prima di riaccendere
+     * (anche dentro un cambio di profilo, R3: prima giù, poi questa attesa, poi su).
+     */
     const val SETTLE_MS = 1_500L
 
     /** Un collegamento entro questo tempo da un nostro spegnimento conta come un cambio di profilo (vedi [armsAfterConnect]). */
