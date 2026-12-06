@@ -28,7 +28,7 @@ class TailscaleBridge(private val context: Context, private val store: Store, pr
      * [remainingWait] dice quanto aspettare prima di collegarsi.
      */
     fun beforeUserConnect() {
-        val step = TailscaleSwap.beforeUserConnect(installed(), store.tailscaleSwap, networks.otherVpnActive(), store.tailscalePaused)
+        val step = TailscaleSwap.beforeConnect(true, installed(), store.tailscaleSwap, networks.otherVpnActive(), store.tailscalePaused)
         run(step)
         if (step.waitMs > 0) pausedAt = System.currentTimeMillis()
     }

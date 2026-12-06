@@ -52,6 +52,9 @@ class HomeProbeTest {
         assertEquals("https://vpn.example.com:8443/health", HomeProbe.healthUrl("https://vpn.example.com:8443").toString())
         assertEquals("https://vpn.example.com/health", HomeProbe.healthUrl("https://vpn.example.com/").toString())
         assertNull(HomeProbe.healthUrl("http://192.168.1.10:8080"))
+        // Server scritto come IP: OkHttp non chiede il Dns e il certificato non dimostra niente, quindi niente prova.
+        assertNull(HomeProbe.healthUrl("https://203.0.113.5:8443"))
+        assertNull(HomeProbe.healthUrl("https://[2001:db8::1]:8443"))
         assertNull(HomeProbe.healthUrl(""))
         assertNull(HomeProbe.healthUrl("non è un indirizzo"))
     }
@@ -97,6 +100,14 @@ class HomeProbeTest {
     fun `porta chiusa - no`() {
         val port = ServerSocket(0).use { it.localPort }
         assertFalse(HomeProbe.check("http://vpn.example.com:$port/health".toHttpUrl(), "127.0.0.1"))
+    }
+
+    @Test
+    fun `server scritto come IP - no, senza provare`() {
+        server.enqueue(json(200, """{"status":"ok"}"""))
+        server.start()
+        assertFalse(HomeProbe.check("http://127.0.0.1:${server.port}/health".toHttpUrl(), "127.0.0.1"))
+        assertEquals(0, server.requestCount)
     }
 
     @Test

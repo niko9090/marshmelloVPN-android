@@ -20,7 +20,7 @@ class BootReceiver : BroadcastReceiver() {
         graph.scope.launch(Dispatchers.IO) {
             try {
                 // Appena acceso il telefono spesso la rete non c'è ancora: se non va, si riprova da soli più tardi.
-                graph.tunnel.connect()?.let {
+                graph.tunnel.connectAutomatic()?.let {
                     graph.notifications.vpnProblem(it)
                     graph.tunnel.retryLater()
                 }

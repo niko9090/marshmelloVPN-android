@@ -840,3 +840,166 @@ nuovi.
   «Controllo 1.0.1».
 
 Dati personali: la stessa ricerca su tutti i 332 oggetti dà **0 risultati**.
+
+---
+
+## Controllo 1.0.2
+
+Commit `0e0b9d3` (dopo la 1.0.1). Solo lettura, niente Gradle. Dal campo: nel Wi-Fi di un'altra casa con la stessa
+192.168.1.x del NAS la 1.0.1 credeva di essere a casa, poi cambi e rimedi a ripetizione finché la VPN restava spenta.
+
+**Esito: da sistemare, un solo punto importante (una riga).** Nessun critico. R1, R2 e R4 ci sono. R3 c'è da Android 11
+in su; su Android 8, 9 e 10 (minSdk 26) il controllo nuovo «c'è un'altra VPN accesa?» conta anche la nostra (I-1.0.2-a).
+
+### Requisiti
+
+| | Esito | Dove |
+|---|---|---|
+| R1 casa dimostrata | FATTO | `TunnelManager.kt:497-510`, `HomeProbe.kt:54-84`, `EndpointPolicy.kt:15` |
+| R2 endpoint stabile | FATTO | `EndpointPolicy.kt:24`, `:33`, `TunnelManager.kt:517-538` |
+| R3 mai spenta da sola | FATTO da Android 11; **NON FATTO su Android 8–10** | `TunnelManager.kt:142-159`, `:320-359`; `ExitWatch.kt:78-102` |
+| R4 scambio con Tailscale | FATTO | `TailscaleBridge.kt`, `TailscaleSwap.kt`, `AndroidManifest.xml:28` |
+
+**R1.** L'endpoint di casa solo con la stessa /24 (`VpnEndpointChoice.matchingLocal`) **e** la prova; la prova parte
+solo se l'indizio c'è. `HomeProbe.check`:
+- il `Dns` risolve solo il nome pubblico, all'IP dell'endpoint di casa, e rifiuta ogni altro nome (`:56-59`);
+- la `socketFactory` è quella della rete Wi-Fi o via cavo (`:63`, passata da `TunnelManager.kt:505`).
+  `Network.getSocketFactory()` lega ogni socket a quella rete. Il proprietario della VPN può legarsi alla rete sotto il
+  tunnel anche con 0.0.0.0/0, perché netd lo mette fra gli utenti che possono «proteggere» i socket. Quindi mai dal tunnel;
+- `Proxy.NO_PROXY` (`:64`): giusto, un proxy del Wi-Fi porterebbe la richiesta altrove;
+- certificati di sistema, e SNI e controllo del nome fatti con il nome pubblico (`url.host`);
+- nessun redirect (`:69-70`);
+- serve 200 con `"status":"ok"` (`:44-48`);
+- 1,5 s per collegarsi e 3 s in tutto (`:66-68`);
+- il risultato si tiene per reti locali, endpoint di casa e server (`TunnelManager.kt:500`).
+
+La rete di sicurezza dei 20 s resta (`TunnelManager.kt:473-479`).
+
+Può dire «casa» per sbaglio?
+- Con l'uscita accesa: no, il socket è legato al Wi-Fi.
+- Con un portale captive: no, il certificato non è per il nostro nome e i redirect sono spenti.
+- Con il certificato di un altro nome: no (prova `HomeProbeTest` con `altro.example.com`).
+- Con il server scritto come indirizzo IP: sì, vedi M-1.0.2-a. È un caso raro.
+
+**R2.**
+- Con le stesse reti locali non si cambia endpoint (`TunnelManager.kt:531`).
+- Con reti diverse si sceglie di nuovo. La prova si fa fuori dal mutex e, prima di applicare, si ricontrolla che le reti
+  non siano cambiate ancora (`:533`).
+- La chiave usa rete, IPv4, prefisso e router (`:489-490`; `LocalNetworks.current()` tiene solo IPv4): gli indirizzi
+  IPv6 che cambiano e i callback ripetuti non la toccano. È proprio il caso dei «cambi a ripetizione» dal campo.
+- Dopo il primo handshake la rete di sicurezza non scatta più: `shouldToggle` vuole `!handshakeSeen`, e il riferimento
+  resta l'ultimo cambio.
+- Dal Wi-Fi al 5G: se si usa l'endpoint pubblico non cambia niente; se si usa quello di casa, un cambio verso il
+  pubblico (giù, 1,5 s, su).
+
+**R3.**
+- `apply` (`TunnelManager.kt:320-359`): con il tunnel su si spegne, si segna `stoppedAt`, si aspettano 1,5 s e si
+  riaccende (`:326-331`). Se il profilo nuovo non sale, si rimette quello di prima (`:336-341`).
+- Rimedio una volta per numero di cambio (`ExitWatch.kt:92-100`, `TunnelManager.kt:144-159`).
+- Resa dopo tre rimedi in 60 s, con un testo chiaro (`ExitWatch.kt:78-83`). Il «Riprovo fra 30 secondi» del testo
+  coincide con il primo tentativo di `scheduleRetry`.
+- Il permesso perso dà sempre `Outside`, quindi mai un rimedio.
+- Mutex senza rientri: un `onStateChange` dentro `setState` è ignorato grazie a `reconfiguring`. Il rimedio e i nuovi
+  tentativi partono con `scope.launch`.
+- Le attese (`Thread.sleep`) girano su IO, mai sul thread principale. Il polling usa `tryLock`.
+
+**R4.**
+- Le richieste sono esplicite (`setClassName` verso `IPNReceiver`) e dentro `runCatching` (`TailscaleBridge.kt:47`).
+- Senza Tailscale non si manda niente (`installed()`, grazie alla voce `<queries>`).
+- Un broadcast verso un ricevitore non esportato o un pacchetto assente non lancia: Android lo scarta e scrive solo nel
+  log.
+- Ordine giusto: «Collega» → `beforeUserConnect` → `permissionIntent` (`MainActivity.kt:80`, `VpnTileService.kt:78`).
+- L'attesa usa `delay`, quindi non blocca nessun thread (`AppViewModel.kt:312-313`, `VpnTileService.kt:86`).
+- «Scollega» (`TunnelManager.kt:277`) riaccende Tailscale solo se in pausa.
+- I nostri cambi (`disconnect(byUser = false)`) non mandano niente.
+- Un collegamento non riuscito o il permesso rifiutato riaccendono Tailscale.
+- Acceso di base, e la voce si vede solo con Tailscale installato.
+
+### Importante
+
+**I-1.0.2-a. Su Android 8, 9 e 10 la nostra VPN conta come «un'altra VPN».** Di conseguenza la chiusura tardiva non si
+rimedia più, e il testo dà la colpa a un'altra app.
+
+**Perché.**
+- Sotto Android 11 non si legge il proprietario di una rete, quindi `LocalNetworks.kt:106` considera «altra» qualsiasi
+  rete VPN.
+- `TunnelManager.kt:142` calcola il permesso prima del verdetto: `permission = !networks.otherVpnActive() && prepare()`.
+- Quando il servizio vecchio di GoBackend chiude in ritardo il tunnel nuovo, `onStateChange(DOWN)` arriva subito dopo
+  `wgTurnOff`. In quel momento la nostra rete VPN è ancora nell'elenco di `ConnectivityManager`: la rimozione è
+  asincrona e passa da netd e da system_server.
+
+**Che cosa succede su API 26–29.**
+- Il verdetto è `Outside`: `vpnWanted = false`, VPN spenta, nessun nuovo tentativo.
+- Il testo mostrato è `PERMISSION_LOST` («spenta da Android o da un'altra app VPN…»).
+- `onStopped(true)` non riaccende Tailscale.
+
+In 1.0.1 c'era solo `prepare()`, e lì il rimedio funzionava: è una regressione di R3/N7 su versioni supportate. Con
+l'attesa di 1,5 s le chiusure tardive sono più rare, ma restano sui telefoni lenti, cioè proprio su quelli vecchi.
+
+**Come sistemare.** Usare la scorciatoia solo da Android 11:
+`val foreign = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && networks.otherVpnActive()`.
+Sotto Android 11 si torna a `VpnService.prepare` come in 1.0.1. Lì, con un'altra VPN accesa, `prepare` le prende il
+posto, ma succedeva già e Tailscale su Android 8–10 è raro. Su Android 11 e successivi il controllo è giusto:
+`ownerUid` è il nostro per la nostra VPN e nascosto (-1) per quella di un'altra app.
+
+### Scelte dell'implementatore
+
+- **(a) Tailscale «in pausa» solo se un'altra VPN era accesa a «Collega»: giusta.** Però l'altra VPN può non essere
+  Tailscale (M-1.0.2-b).
+- **(b) La rete di sicurezza va verso casa solo con la stessa /24: giusta.** Dall'endpoint di casa si torna sempre al
+  pubblico. Resta l'altalena senza limite quando il server non risponde (M-1.0.2-c).
+- **(c) Un cambio non riuscito rimette il profilo di prima: giusta.** Il ripristino però non chiama `markSwitch()`
+  (M-1.0.2-d).
+
+### Preoccupazioni dell'implementatore
+
+- **`VpnService.prepare` toglie il posto all'altra VPN.** In `onStateChange` la scorciatoia lo evita da Android 11 (sotto
+  vedi I-1.0.2-a). Restano due punti che lo chiamano da soli:
+  - `connectLocked` (`:224`), anche nei tentativi automatici (`scheduleRetry`, avvio del telefono, «VPN sempre attiva»);
+  - GoBackend, a ogni accensione.
+
+  Vedi M-1.0.2-e.
+- **1,5 s di VPN giù a ogni cambio.** È voluto da R3, e succede solo ai cambi veri: reti diverse, uscita, rete di
+  sicurezza. Non succede più ai callback con le stesse reti. Con l'uscita accesa, in quegli 1,5 s il traffico esce dalla
+  rete del momento, a meno che Android abbia «Blocca connessioni senza VPN». Una riga nel README non guasterebbe.
+
+### Regressioni
+
+- **«Scollega»:** lo stato si azzera prima della chiusura vera e `stoppedAt` resta (`:270`), quindi niente testo
+  «spenta da fuori». In più ora riaccende Tailscale se l'aveva messo in pausa.
+- **Correzioni della 1.0.1:** `waitBeforeConnect` e `armsAfterConnect` ci sono ancora (`:239-245`).
+- **N5:** `tunnelNetworks()` resta vuoto durante il cambio (`:193`). Conta di più adesso che il giù dura 1,5 s.
+- **N6:** `reapply` fa ripartire la prova dell'uscita senza togliere la causa «utente» (`:383`). Se il cambio non
+  riesce, `setExit` rimette l'interruttore su quello applicato (`:295`).
+- **N7:** con il permesso perso non c'è mai un rimedio. Sotto Android 11 vedi I-1.0.2-a.
+- **Coroutine e batteria:**
+  - nessun lavoro nuovo resta appeso, e `networkJob` si cancella;
+  - la prova dura al massimo 3 s e si rifà solo quando cambiano le reti;
+  - un client OkHttp per prova, con il pool svuotato.
+
+### Minori (non bloccano)
+
+- **M-1.0.2-a. Server scritto come IP.** OkHttp 4.12 non chiama il `Dns` per un indirizzo IP: nel bytecode di
+  `RouteSelector`, `canParseAsIpAddress` viene prima di `lookup`.
+  - Con `https://<IP pubblico>` la prova va all'IP pubblico passando dal Wi-Fi.
+  - Se quel server ha un certificato pubblico valido per l'IP, risponde «ok» anche nell'altra casa, e torna il problema
+    dal campo.
+  - Serve un certificato pubblico per un IP, quindi è raro.
+  - Sistemazione: in `check`, `return false` se `url.host` è un IP, con una prova JVM su `https://127.0.0.1:porta`.
+- **M-1.0.2-b. «Scollega» può accendere Tailscale che l'utente non usava.** Succede con Tailscale installato e spento e
+  un'altra app VPN accesa: «Collega» segna Tailscale come spento da noi. Da Android 11 non si sa di chi è una VPN, quindi
+  è accettabile; si può dire nel testo della voce.
+- **M-1.0.2-c. Altalena senza limite.** Con la stessa /24 e il server che non risponde, la rete di sicurezza cambia
+  endpoint ogni circa 21,5 s, ora con 1,5 s di giù a ogni giro. C'era già in 1.0.1, ma senza il giù. Basterebbe un
+  intervallo che raddoppia dopo due giri senza handshake.
+- **M-1.0.2-d. Il ripristino non arma la finestra dei 5 s.** Una chiusura tardiva subito dopo il ripristino del profilo
+  di prima (`:336-341`) sarebbe presa per «da fuori». Rischio basso: l'attesa di 1,5 s c'è già stata.
+- **M-1.0.2-e. Un tentativo automatico può spegnere Tailscale.** Dopo una resa (`lost`), se l'utente accende Tailscale,
+  il tentativo dei 30 s–5 min chiama `prepare`, si riprende il posto e spegne Tailscale. C'era già prima. Da Android 11
+  basta saltare il tentativo automatico se `otherVpnActive()`.
+- **M-1.0.2-f. Dopo una resa Tailscale resta spento.** `lost` non chiama `onStopped`. Se anche i tentativi falliscono,
+  restano spente entrambe le VPN finché l'utente non preme «Scollega».
+
+Dati personali: 383 oggetti, 5 riferimenti, nessuno stash. Le stesse parole di sempre più l'IP del NAS danno **0
+risultati**. Le prove usano solo nomi e indirizzi generici (`vpn.example.com`, `altro.example.com`, `127.0.0.1`,
+`192.168.1.10`).

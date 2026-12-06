@@ -33,12 +33,19 @@ object HomeProbe {
     /** Per le prove: certificati di un'autorità di prova. Nell'app restano quelli di sistema. */
     class Tls(val socketFactory: SSLSocketFactory, val trustManager: X509TrustManager)
 
-    /** L'indirizzo della prova: `https://nome:porta/health` dall'indirizzo del server; null se non è «https://». */
+    /**
+     * L'indirizzo della prova: `https://nome:porta/health` dall'indirizzo del server; null se non è «https://» o se il
+     * server è scritto come IP. Con un IP OkHttp non chiede il `Dns` (la prova andrebbe all'IP pubblico) e il certificato
+     * non dimostra niente: si usa l'endpoint pubblico, con la rete di sicurezza dei 20 secondi.
+     */
     fun healthUrl(serverUrl: String): HttpUrl? {
         val base = runCatching { ServerUrl.normalize(serverUrl) }.getOrNull()?.toHttpUrlOrNull() ?: return null
-        if (base.scheme != "https") return null
+        if (base.scheme != "https" || isIpLiteral(base.host)) return null
         return base.resolve("health")
     }
+
+    /** Un indirizzo IPv4 o IPv6 scritto come numero (HttpUrl toglie le parentesi quadre agli IPv6). */
+    fun isIpLiteral(host: String): Boolean = IpText.isIpv4(host) || host.contains(':')
 
     /** Risposta del nostro server: 200 e `"status":"ok"`. */
     fun isHealthy(code: Int, body: String): Boolean {
@@ -52,6 +59,7 @@ object HomeProbe {
      * Non lancia mai: un errore qualsiasi vuol dire «non è casa».
      */
     fun check(url: HttpUrl, lanIp: String, socketFactory: SocketFactory = SocketFactory.getDefault(), tls: Tls? = null): Boolean {
+        if (isIpLiteral(url.host)) return false
         val ip = IpText.parseIpv4(lanIp) ?: return false
         val address = InetAddress.getByAddress(url.host, ByteArray(4) { ip[it].toByte() })
         val dns = object : Dns {

@@ -84,6 +84,17 @@ class ExitWatchTest {
     }
 
     @Test
+    fun `un'altra VPN accesa si riconosce solo da Android 11`() {
+        // Da Android 11 la rete VPN di un'altra app ha il proprietario nascosto, la nostra no.
+        assertTrue(LateClose.foreignVpn(sdk = 30, otherVpnVisible = true))
+        assertTrue(LateClose.foreignVpn(sdk = 35, otherVpnVisible = true))
+        assertFalse(LateClose.foreignVpn(sdk = 33, otherVpnVisible = false))
+        // Prima non si sa di chi è, e la nostra rete appena chiusa è ancora nell'elenco: decide solo prepare (I-1.0.2-a).
+        assertFalse(LateClose.foreignVpn(sdk = 29, otherVpnVisible = true))
+        assertFalse(LateClose.foreignVpn(sdk = 26, otherVpnVisible = true))
+    }
+
+    @Test
     fun `rimedi dell'ultimo minuto`() {
         val now = 1_000_000L
         assertEquals(2, LateClose.recentCount(listOf(now - 70_000, now - 59_000, now - 1_000), now))

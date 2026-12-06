@@ -19,17 +19,19 @@ object TailscaleSwap {
     const val WAIT_MS = 1_500L
 
     /**
-     * Prima di un «Collega» dell'utente. Si dice a Tailscale di spegnersi anche se non sembra acceso (non costa niente),
-     * ma lo si segna da riaccendere solo se un'altra VPN era davvero accesa: «Scollega» non deve accendere un Tailscale
-     * che l'utente aveva spento.
+     * Prima di un collegamento. Solo il «Collega» dell'utente ([byUser]) fa lo scambio: i tentativi automatici (avvio del
+     * telefono, nuovi tentativi, «VPN sempre attiva») non spengono mai Tailscale. Si dice a Tailscale di spegnersi anche
+     * se non sembra acceso (non costa niente), ma lo si segna da riaccendere solo se un'altra VPN era davvero accesa:
+     * «Scollega» non deve accendere un Tailscale che l'utente aveva spento.
      */
-    fun beforeUserConnect(installed: Boolean, enabled: Boolean, otherVpnActive: Boolean, paused: Boolean): SwapStep =
-        if (!installed || !enabled) SwapStep(emptyList(), 0, paused)
+    fun beforeConnect(byUser: Boolean, installed: Boolean, enabled: Boolean, otherVpnActive: Boolean, paused: Boolean): SwapStep =
+        if (!byUser || !installed || !enabled) SwapStep(emptyList(), 0, paused)
         else SwapStep(DISCONNECT, if (otherVpnActive) WAIT_MS else 0, paused || otherVpnActive)
 
     /**
-     * Dopo «Scollega» dell'utente o una VPN spenta dall'app: Tailscale, se l'avevamo spento noi, si riaccende. Non con il
-     * permesso VPN perso: lì Tailscale o un'altra app ha già preso il posto.
+     * Dopo «Scollega» dell'utente o una VPN spenta dall'app (anche quando si arrende dopo tre rimedi o un cambio non
+     * riuscito): Tailscale, se l'avevamo spento noi, si riaccende. Non con il permesso VPN perso: lì Tailscale o un'altra
+     * app ha già preso il posto.
      */
     fun afterStop(paused: Boolean, permissionLost: Boolean): SwapStep =
         if (paused && !permissionLost) SwapStep(CONNECT, 0, false) else SwapStep(emptyList(), 0, false)

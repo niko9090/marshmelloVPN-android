@@ -3,6 +3,7 @@ package io.github.niko9090.marshmellovpn.vpn
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
@@ -92,6 +93,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     @Volatile private var chosenFor: String? = null
     @Volatile private var probedFor: String? = null
     @Volatile private var probedOk = false
+
+    /** Cambi della rete di sicurezza fatti di fila senza un handshake su nessuno dei due endpoint (vedi [EndpointPolicy.toggleDelay]). */
+    @Volatile private var togglesWithoutHandshake = 0
     /**
      * Quando è finito l'ultimo cambio di profilo fatto con il tunnel già su, o l'ultimo collegamento subito dopo un nostro
      * spegnimento (non un primo collegamento a freddo): vedi [LateClose].
@@ -121,8 +125,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     @Volatile var onExitProblem: (String?) -> Unit = {}
 
     /**
-     * La VPN si è spenta del tutto: «Scollega» dell'utente o spenta da fuori (per lo scambio con Tailscale). Riceve se il
-     * permesso VPN è passato a un'altra app.
+     * La VPN si è spenta del tutto: «Scollega» dell'utente, spenta da fuori o giù da sola (resa dopo tre rimedi, cambio non
+     * riuscito), per lo scambio con Tailscale. Riceve se il permesso VPN è passato a un'altra app.
      */
     @Volatile var onStopped: (permissionLost: Boolean) -> Unit = {}
 
@@ -138,8 +142,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 // ritardo e si porta via il tunnel nuovo. Si rimette su, una volta per cambio (R3), ma non se il permesso
                 // VPN è passato a un'altra app (N7); dopo tre rimedi in un minuto ci si arrende e lo si dice.
                 val now = System.currentTimeMillis()
-                // Con un'altra VPN già accesa il permesso è suo: allora niente `prepare`, che glielo toglierebbe.
-                val permission = !networks.otherVpnActive() && runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
+                // Con un'altra VPN già accesa il permesso è suo: allora niente `prepare`, che glielo toglierebbe. Si sa solo
+                // da Android 11; prima la nostra rete appena chiusa sembrerebbe di un'altra app (I-1.0.2-a).
+                val permission = !foreignVpnNow() && runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
                 val recent = synchronized(recoveries) { LateClose.recentCount(recoveries, now) }
                 when (LateClose.verdict(now - switchedAt, switchId, recoveredSwitch, recent, permission)) {
                     LateCloseVerdict.Recover -> {
@@ -205,6 +210,15 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Accende il tunnel con il profilo salvato. Restituisce null se va, altrimenti il motivo in italiano. */
     suspend fun connect(): String? = connectIf { true }
 
+    /**
+     * Accensione automatica (avvio del telefono): non con la VPN di un'altra app già accesa, perché `prepare` le
+     * toglierebbe il posto. Restituisce null anche quando non prova.
+     */
+    suspend fun connectAutomatic(): String? = connectIf { !foreignVpnNow() }
+
+    /** Un'altra app ha la VPN accesa (si sa solo da Android 11, vedi [LateClose.foreignVpn]). */
+    private fun foreignVpnNow(): Boolean = LateClose.foreignVpn(Build.VERSION.SDK_INT, networks.otherVpnActive())
+
     /** Accende solo se [condition] è ancora vera dentro il mutex (per i nuovi tentativi automatici). */
     private suspend fun connectIf(condition: () -> Boolean): String? = withContext(Dispatchers.IO) {
         var done = false
@@ -232,6 +246,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         // R1: l'endpoint di casa solo se dimostrato (prova dal Wi-Fi, al massimo 3 s); la scelta vale per queste reti.
         val locals = networks.current()
         chosenFor = localKey(locals)
+        togglesWithoutHandshake = 0
         val lan = provenHome(config, locals)
         _state.update { it.copy(usingLan = lan) }
         // Subito dopo un nostro spegnimento il servizio VPN vecchio di GoBackend può non essersi ancora chiuso: si aspetta,
@@ -334,9 +349,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 up(config)
             } catch (e: Exception) {
                 if (previous != null && runCatching { up(previous) }.isSuccess) {
-                    // Di nuovo su con il profilo di prima: la rete di sicurezza dei 20 secondi riparte da qui.
+                    // Di nuovo su con il profilo di prima: la rete di sicurezza dei 20 secondi riparte da qui, e una chiusura
+                    // tardiva subito dopo si rimedia come dopo ogni nostro cambio.
                     handshakeFloor = before
                     appliedAt = System.currentTimeMillis()
+                    markSwitch()
                     _state.update { if (it.phase == TunnelPhase.Up) it.copy(lastHandshake = null) else it }
                 }
                 throw e
@@ -398,6 +415,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         _exit.value = ExitState.Spenta
         stopExitWatch()
         onProblem(message)
+        // La VPN è giù da sola: Tailscale, se l'avevamo spento noi, si riaccende (i nostri nuovi tentativi lo lasciano stare).
+        onStopped(false)
         if (store.vpnWanted) scheduleRetry()
     }
 
@@ -412,7 +431,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         retryJob = scope.launch {
             for (seconds in listOf(30L, 60L, 120L, 300L)) {
                 delay(seconds * 1_000)
-                val error = connectIf { store.vpnWanted && _state.value.phase == TunnelPhase.Error }
+                // Con la VPN di un'altra app accesa (per esempio Tailscale riacceso) non si riprova: `prepare` le toglierebbe il posto.
+                val error = connectIf { store.vpnWanted && _state.value.phase == TunnelPhase.Error && !foreignVpnNow() }
                 if (error == null) return@launch
             }
         }
@@ -473,9 +493,16 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         // Rete di sicurezza: nessuna risposta dal server da 20 secondi con questo endpoint, provo l'altro (casa ↔ Internet).
         val b = base ?: return
         val seen = hs != null && hs >= handshakeFloor
+        if (seen) togglesWithoutHandshake = 0
         val hint = VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses())
-        if (EndpointPolicy.shouldToggle(useLan, hint, seen, System.currentTimeMillis() - appliedAt, b.lanEndpoint.isNotEmpty(), b.persistentKeepalive > 0)) {
-            mutex.withLock { if (base != null && isUp) reapply(exitApplied, !useLan) }
+        val since = System.currentTimeMillis() - appliedAt
+        if (EndpointPolicy.shouldToggle(useLan, hint, seen, since, b.lanEndpoint.isNotEmpty(), b.persistentKeepalive > 0, togglesWithoutHandshake)) {
+            mutex.withLock {
+                if (base != null && isUp) {
+                    togglesWithoutHandshake++
+                    reapply(exitApplied, !useLan)
+                }
+            }
         }
     }
 
@@ -532,6 +559,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 // Le reti sono cambiate ancora durante la prova: decide il giro dopo.
                 if (localKey(networks.current()) != key) return@withLock
                 chosenFor = key
+                // Reti nuove: la rete di sicurezza riparte veloce.
+                togglesWithoutHandshake = 0
                 if (lan != useLan) reapply(exitApplied, lan)
             }
         }

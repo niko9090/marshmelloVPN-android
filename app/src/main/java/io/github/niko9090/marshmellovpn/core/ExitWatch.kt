@@ -98,6 +98,13 @@ object LateClose {
             else -> LateCloseVerdict.Recover
         }
 
+    /**
+     * Un'altra app ha la VPN accesa: si sa con certezza solo da Android 11, dove la rete VPN di un'altra app ha il
+     * proprietario nascosto e la nostra no. Prima qualsiasi rete VPN sembra «di un'altra», anche la nostra appena chiusa
+     * (la sua rimozione arriva dopo): lì decide solo `VpnService.prepare`, come in 1.0.1 (I-1.0.2-a).
+     */
+    fun foreignVpn(sdk: Int, otherVpnVisible: Boolean): Boolean = sdk >= 30 && otherVpnVisible
+
     /** Quanti dei rimedi in [times] sono dell'ultimo minuto. */
     fun recentCount(times: Collection<Long>, now: Long): Int = times.count { now - it in 0 until RECOVERY_SPAN_MS }
 
