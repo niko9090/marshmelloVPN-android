@@ -124,6 +124,9 @@ class Notifications(private val context: Context, private val token: () -> Strin
         )
     }
 
+    /** La VPN si è collegata: il problema di prima non vale più. */
+    fun cancelVpnProblem() = manager.cancel(ID_VPN)
+
     /** L'uscita da casa resta accesa ma non raggiunge Internet (N6): una sola notifica, tolta quando torna. */
     fun exitProblem(text: String) {
         post(

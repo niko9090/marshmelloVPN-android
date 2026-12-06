@@ -44,6 +44,25 @@ class ExitWatchTest {
     }
 
     @Test
+    fun `collegamento subito dopo un nostro spegnimento - si aspetta il servizio vecchio e si arma il rimedio`() {
+        // «Scollega» e subito «Collega» (importazione o cambio di account con la VPN accesa, «Registra di nuovo»): si lascia
+        // chiudere il servizio VPN vecchio prima di accendere.
+        assertEquals(1_500L, LateClose.waitBeforeConnect(sinceStopMs = 0))
+        assertEquals(1_200L, LateClose.waitBeforeConnect(sinceStopMs = 300))
+        assertEquals(0L, LateClose.waitBeforeConnect(sinceStopMs = 1_500))
+        assertEquals(0L, LateClose.waitBeforeConnect(sinceStopMs = Long.MAX_VALUE))
+        // Orologio tornato indietro: niente attese strane.
+        assertEquals(0L, LateClose.waitBeforeConnect(sinceStopMs = -5_000))
+        // Entro 10 s da un nostro spegnimento il collegamento conta come cambio di profilo: una chiusura tardiva si rimedia.
+        assertTrue(LateClose.armsAfterConnect(sinceStopMs = 2_000))
+        assertTrue(LateClose.armsAfterConnect(sinceStopMs = 9_999))
+        assertFalse(LateClose.armsAfterConnect(sinceStopMs = 10_000))
+        // Primo collegamento a freddo (nessuno spegnimento nostro): resta escluso, come voleva N7.
+        assertFalse(LateClose.armsAfterConnect(sinceStopMs = Long.MAX_VALUE))
+        assertFalse(LateClose.armsAfterConnect(sinceStopMs = -5_000))
+    }
+
+    @Test
     fun `rimedio dei 5 secondi - solo dopo un cambio di profilo nostro e con il permesso VPN`() {
         // Il servizio vecchio di GoBackend che si chiude subito dopo un nostro cambio: si rimette su.
         assertTrue(LateClose.shouldRecover(sinceSwitchMs = 100, sinceLastRecoveryMs = Long.MAX_VALUE, vpnPermission = true))

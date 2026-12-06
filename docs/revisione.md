@@ -699,3 +699,91 @@ che non bloccano.
 
 C2 regge ancora: un solo riferimento, nessuno stash, 244 oggetti raggiungibili = 244 totali. La stessa ricerca su tutti
 gli oggetti dà **0 risultati**; autori e committer con indirizzi `users.noreply.github.com`.
+
+---
+
+## Controllo 1.0.1
+
+Data: 6 dicembre 2026. Controllo mirato, in sola lettura e senza compilare, del commit `14904f1` (1.0.1: VPN spenta da
+fuori spiegata, niente registrazione fantasma). Le righe qui sotto sono quelle di `14904f1`. Per il punto I ho letto
+anche il bytecode di `GoBackend` della libreria `tunnel-1.0.20230706` (cache di Gradle, con `javap`).
+
+**Esito: da sistemare prima di pubblicare (1 importante).** I due requisiti sono rispettati, ma il caso del
+resoconto dal campo (importazione con la VPN accesa) può ancora chiudere il tunnel, e adesso con una spiegazione
+sbagliata.
+
+### Requisiti
+
+| Voce | Esito | Prove |
+|---|---|---|
+| (1) Chiusura da fuori spiegata | **Sistemato** | `TunnelManager.kt:111,120-128`: con il permesso perso (`VpnService.prepare != null`) il testo è «Un'altra app VPN (per esempio Tailscale) ha preso il posto…», altrimenti «La VPN è stata spenta da Android o da un'altra app.». Il testo va negli avvisi e nello stato (`TunnelPhase.Error` con il testo), e c'è la notifica solo con l'app dietro (`foreground` da `MainActivity` `onStart`/`onStop`). La scelta è una funzione pura, `VpnStop.closedFromOutside` (`VpnStop.kt:28-29`), provata in `VpnStopTest`. I testi del permesso citano «VPN sempre attiva» di un'altra app (`VpnStop.kt:17-22`; `TunnelManager.kt` `connectLocked`; `MainActivity` anche quando la finestra del permesso non si apre). `vpnWanted = false` resta, quindi `TunnelPhase.Error` non fa ripartire i nuovi tentativi (`retryLater` e `scheduleRetry` vogliono `vpnWanted`). |
+| (2) Niente dispositivo fantasma | **Sistemato** | `Accounts.kt:229-231` e `OldRegistration.kt:13-23`: con lo stesso account la vecchia registrazione si toglie con la sessione nuova, solo **dopo** che la nuova è andata (`signIn` lancia prima, per esempio `NameTakenException`). 404 va bene, gli altri errori danno un avviso. Niente cancellazione se i nomi sono uguali senza badare alle maiuscole. Provato in `OldRegistrationTest`. |
+
+### Regressioni su «Scollega», riconfigurazione, N6 e N7
+
+- **«Scollega» non mostra mai il testo «un'altra app VPN».** Con «Scollega» dall'app e dal riquadro
+  (`VpnTileService.kt:68`), `disconnectLocked` (`TunnelManager.kt:197-215`) mette la fase a `Stopping` e
+  `reconfiguring = true` prima di `setState(DOWN)`. Il DOWN sincrono si ignora, e una chiusura tardiva trova la fase
+  diversa da `Up`. Lo stesso vale per ogni riconfigurazione (`apply`, anche il secondo tentativo) e per il rimedio N7,
+  che scatta solo con il permesso ancora nostro. Il testo «un'altra app VPN» compare solo se il permesso è davvero
+  perso.
+- **N6:** `stopExitWatch` resta nel ramo della chiusura da fuori; nessun cambiamento.
+- **N7:** stesso `permission` per decidere il rimedio e per il testo; nessun cambiamento.
+
+### Il dispositivo vecchio si toglie in modo sicuro?
+
+- **La registrazione attuale del telefono non si può togliere.** Il server cerca il nome esatto senza distinguere le
+  maiuscole (`Store.cs:495-505`, colonna `NOCASE`), toglie solo gli spazi ai bordi e non unisce gli spazi interni né
+  normalizza altro. I nomi sono solo ASCII, quindi `equals(ignoreCase)` dell'app e `NOCASE` di SQLite coincidono. La
+  cancellazione avviene solo con nomi diversi anche senza maiuscole, cioè verso un altro dispositivo; il nome nuovo è
+  quello restituito dal server (`withGrant`).
+- **Resta un caso raro (minore, M-1.0.1-a).** Il vecchio nome viene dal profilo salvato. Se un PC ha rinominato il
+  telefono mentre l'app non girava (il giro non l'ha ancora visto, oppure è fermo per «accedi di nuovo») e poi un
+  altro dispositivo ha preso il vecchio nome, la cancellazione toglie **quel** dispositivo. Al contrario, se il
+  telefono era stato rinominato, la vecchia registrazione rinominata resta come fantasma.
+  - **Correzione più solida:** prima di `signIn` prendere la vecchia chiave pubblica; dopo, `listDevices` e togliere
+    il dispositivo che ha **quella chiave** (con il suo nome di oggi), se non è il nome nuovo. Con lo stesso nome il
+    server ha già sostituito la chiave, quindi non c'è niente da togliere.
+
+### Problema nuovo
+
+#### I (importante). Spegnere e riaccendere subito (importazione o cambio di account con la VPN accesa, «Registra di nuovo», «Scollega» seguito subito da «Collega») può chiudere il tunnel nuovo
+
+- **Dove:**
+  - `AppViewModel.kt:229-230` (`afterAccountChange`) e `:253-254` (`registerAgain`): `disconnect(byUser = false)` e
+    subito `connect()`.
+  - `TunnelManager.kt:289`: `switchedAt` si aggiorna solo in `reapply`, quindi la finestra del rimedio non copre il
+    collegamento.
+  - `TunnelManager.kt:112`.
+- **Cosa:**
+  - Nella libreria, `setStateInternal(DOWN)` fa `wgTurnOff`, poi `vpnService.stopSelf()`, poi `onStateChange`
+    (bytecode di `GoBackend`). `VpnService.onDestroy`, quando arriva, fa `wgTurnOff` del tunnel **attuale** e
+    `onStateChange(DOWN)`.
+  - Se `connect()` parte prima che il servizio vecchio sia distrutto, la libreria riusa il servizio che sta morendo.
+    È lo stesso meccanismo del cambio di profilo trovato nell'emulatore (`31a71bd`), ma qui il rimedio N7 non scatta,
+    perché dopo un collegamento non è armato.
+  - Esito: se il DOWN arriva con la fase già `Up`, si passa al ramo «spenta da fuori». La VPN resta spenta
+    (`vpnWanted = false`), dopo il messaggio «La VPN si è ricollegata con il profilo nuovo» compare «La VPN è stata
+    spenta da Android o da un'altra app.», e da dietro arriva anche la notifica. Se il DOWN arriva durante `apply`, la
+    fase diventa `Up` con il tunnel giù, finché la rete di sicurezza del giro non dice «problema» e riprova dopo 30 s.
+  - È la sequenza del resoconto dal campo: importazione, un handshake sul server, chiusura subito. Tailscale può aver
+    contribuito, ma questa strada c'è anche senza un'altra VPN, e la 1.0.1 la spiegherebbe dando la colpa a «Android
+    o un'altra app».
+- **Correzione (piccola):** armare la finestra di `LateClose` anche per un collegamento che segue di poco uno
+  spegnimento nostro. Per esempio `stoppedAt` in `disconnectLocked`, e in `connectLocked`, dopo un `apply` riuscito,
+  `switchedAt = now` se `now - stoppedAt < 10 s`. Così il rimedio (con il controllo del permesso di N7) rimette su il
+  tunnel e non si dice niente di sbagliato. Un primo collegamento a freddo resta escluso, come voleva N7.
+
+### Minori
+
+- **M-1.0.1-a:** il caso raro del vecchio nome, descritto sopra.
+- **M-1.0.1-b. «Problema con la VPN» resta nella barra.** La notifica (`Notifications.kt:118-125`, `ID_VPN`) non si
+  toglie al collegamento riuscito successivo. Succedeva già in 1.0.0 per `lost()`; ora è più visibile con il testo
+  «un'altra app VPN» mentre la VPN è di nuovo su. **Non è importante per questa versione** (si scorre via e non porta
+  a fare cose sbagliate). Correzione: `cancel(ID_VPN)` alla fine di un `connectLocked` riuscito.
+- **M-1.0.1-c. «Disconnetti» dalle impostazioni di Android.** Android toglie il permesso all'app, quindi la 1.0.1 dice
+  «Un'altra app VPN (per esempio Tailscale) ha preso il posto…» anche quando l'utente ha spento da sé dalle
+  impostazioni (da verificare sul telefono). Testo più giusto: «Il permesso VPN è passato a un'altra app o è stato
+  tolto dalle impostazioni di Android…».
+
+Dati personali: la stessa ricerca su tutti i 281 oggetti (anche il tag `v1.0.0` e `origin/main`) dà **0 risultati**.

@@ -9,8 +9,12 @@ data class StopNotice(val text: String, val notify: Boolean)
  * passa a lei. Prima la VPN si spegneva in silenzio; adesso si dice perché.
  */
 object VpnStop {
-    const val TAKEN_BY_OTHER_APP = "Un'altra app VPN (per esempio Tailscale) ha preso il posto di marshmelloVPN: Android ne " +
-        "tiene accesa una sola. Spegnila e, se nelle impostazioni VPN di Android ha «VPN sempre attiva», toglila; poi premi «Collega»."
+    /**
+     * Il permesso VPN non è più nostro. Succede quando un'altra app VPN prende il posto, ma anche con «Disconnetti» nelle
+     * impostazioni VPN di Android: dall'app non si distinguono, quindi il testo non dà la colpa a nessuno dei due.
+     */
+    const val PERMISSION_LOST = "La VPN è stata spenta da Android o da un'altra app VPN (per esempio Tailscale): Android ne " +
+        "tiene accesa una sola. Se usi un'altra VPN, spegnila e togli la sua «VPN sempre attiva»; poi premi «Collega»."
     const val STOPPED_OUTSIDE = "La VPN è stata spenta da Android o da un'altra app."
 
     /** Il permesso VPN non c'è al momento di accendere (per esempio dal riquadro o all'avvio del telefono). */
@@ -22,9 +26,10 @@ object VpnStop {
         "(per esempio Tailscale) ha «VPN sempre attiva» nelle impostazioni VPN di Android, toglila e premi di nuovo «Collega»."
 
     /**
-     * @param permissionLost `VpnService.prepare` non restituisce null: il permesso VPN adesso è di un'altra app.
+     * @param permissionLost `VpnService.prepare` non restituisce null: il permesso VPN non è più nostro (un'altra app VPN
+     *   o «Disconnetti» nelle impostazioni di Android).
      * @param foreground l'app è davanti: basta l'avviso nell'app; da dietro serve anche la notifica.
      */
     fun closedFromOutside(permissionLost: Boolean, foreground: Boolean): StopNotice =
-        StopNotice(if (permissionLost) TAKEN_BY_OTHER_APP else STOPPED_OUTSIDE, notify = !foreground)
+        StopNotice(if (permissionLost) PERMISSION_LOST else STOPPED_OUTSIDE, notify = !foreground)
 }

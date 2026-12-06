@@ -66,4 +66,23 @@ object LateClose {
      */
     fun shouldRecover(sinceSwitchMs: Long, sinceLastRecoveryMs: Long, vpnPermission: Boolean): Boolean =
         vpnPermission && sinceSwitchMs < WINDOW_MS && sinceLastRecoveryMs > EVERY_MS
+
+    /** Dopo un nostro spegnimento, il tempo per lasciar chiudere il servizio VPN vecchio di GoBackend prima di riaccendere. */
+    const val SETTLE_MS = 1_500L
+
+    /** Un collegamento entro questo tempo da un nostro spegnimento conta come un cambio di profilo (vedi [armsAfterConnect]). */
+    const val RESTART_MS = 10_000L
+
+    /**
+     * Quanto aspettare prima di accendere, [sinceStopMs] dopo un nostro spegnimento ([Long.MAX_VALUE] se non ce n'è stato
+     * uno). «Scollega» e subito «Collega» (anche importazione o cambio di account con la VPN accesa, «Registra di nuovo»):
+     * se il servizio vecchio non si è ancora chiuso la libreria lo riusa, e quando si chiude spegne il tunnel nuovo.
+     */
+    fun waitBeforeConnect(sinceStopMs: Long): Long = if (sinceStopMs < 0) 0 else (SETTLE_MS - sinceStopMs).coerceAtLeast(0)
+
+    /**
+     * Il collegamento segue di poco un nostro spegnimento: se il tunnel si chiude lo stesso in ritardo, si rimedia come
+     * dopo un cambio di profilo invece di dire «spenta da fuori». Un primo collegamento a freddo resta escluso (N7).
+     */
+    fun armsAfterConnect(sinceStopMs: Long): Boolean = sinceStopMs in 0 until RESTART_MS
 }

@@ -67,7 +67,7 @@ class AppGraph(app: Application) {
         // «http://» solo dentro il tunnel acceso (N1 e N1-bis delle revisioni).
         SyncClient.cleartextRoute = { host -> CleartextPolicy.route(host, tunnel.isUp, tunnel.tunnelNetworks()) }
         notifications.createChannels()
-        tunnel.onProblem = { notifications.vpnProblem(it) }
+        tunnel.onProblem = { text -> if (text != null) notifications.vpnProblem(text) else notifications.cancelVpnProblem() }
         tunnel.onExitProblem = { text -> if (text != null) notifications.exitProblem(text) else notifications.cancelExitProblem() }
         networks.start()
         poller.start(scope)

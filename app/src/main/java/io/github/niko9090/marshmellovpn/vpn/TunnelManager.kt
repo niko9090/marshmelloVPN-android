@@ -77,8 +77,13 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Rimedio in corso al tunnel spento dal servizio VPN vecchio (vedi `onStateChange`) e quando è partito l'ultimo. */
     @Volatile private var recovering = false
     @Volatile private var recoveredAt = 0L
-    /** Quando è finito l'ultimo cambio di profilo fatto con il tunnel già su (non il primo collegamento): vedi [LateClose]. */
+    /**
+     * Quando è finito l'ultimo cambio di profilo fatto con il tunnel già su, o l'ultimo collegamento subito dopo un nostro
+     * spegnimento (non un primo collegamento a freddo): vedi [LateClose].
+     */
     @Volatile private var switchedAt = 0L
+    /** Quando l'abbiamo spenta noi l'ultima volta («Scollega», importazione, cambio di account, «Registra di nuovo»). */
+    @Volatile private var stoppedAt = 0L
 
     /** La prova dell'uscita in corso (con i suoi nuovi tentativi), chi l'ha chiesta e se la notifica è fuori. */
     private val exitLock = Any()
@@ -91,8 +96,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     private var networkJob: Job? = null
     private var retryJob: Job? = null
 
-    /** Il tunnel è caduto da solo (riconfigurazione non riuscita, o spento da fuori con l'app dietro): l'Application lo notifica. */
-    @Volatile var onProblem: (String) -> Unit = {}
+    /**
+     * Il tunnel è caduto da solo (riconfigurazione non riuscita, o spento da fuori con l'app dietro): l'Application lo
+     * notifica. null dopo un collegamento riuscito: la notifica di prima si toglie.
+     */
+    @Volatile var onProblem: (String?) -> Unit = {}
 
     /** L'uscita da casa non raggiunge Internet: testo da notificare, oppure null per togliere la notifica. */
     @Volatile var onExitProblem: (String?) -> Unit = {}
@@ -104,9 +112,10 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             // Spenta da fuori (un'altra VPN, Android): non va riaccesa all'avvio, e si dice perché. Durante un cambio di
             // profilo è normale.
             if (newState == Tunnel.State.DOWN && !reconfiguring && _state.value.phase == TunnelPhase.Up) {
-                // Subito dopo un nostro cambio di profilo (con il tunnel già su) non è stato nessuno da fuori: è il servizio
-                // VPN vecchio di GoBackend che si chiude in ritardo e si porta via il tunnel nuovo. Si rimette su, ma non se
-                // il permesso VPN è passato a un'altra app (N7) e al massimo una volta ogni 30 s.
+                // Subito dopo un nostro cambio di profilo (con il tunnel già su), o un collegamento che segue di poco un
+                // nostro spegnimento, non è stato nessuno da fuori: è il servizio VPN vecchio di GoBackend che si chiude in
+                // ritardo e si porta via il tunnel nuovo. Si rimette su, ma non se il permesso VPN è passato a un'altra app
+                // (N7) e al massimo una volta ogni 30 s.
                 val now = System.currentTimeMillis()
                 val permission = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
                 if (LateClose.shouldRecover(now - switchedAt, now - recoveredAt, permission)) {
@@ -115,8 +124,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                     scope.launch { recoverAfterLateClose() }
                     return
                 }
-                // Se il permesso VPN adesso è di un'altra app (Tailscale con «VPN sempre attiva», per esempio), si dice quale
-                // impostazione togliere; il motivo resta anche nella schermata, per chi apre l'app più tardi.
+                // Se il permesso VPN non è più nostro (un'altra app VPN, per esempio Tailscale con «VPN sempre attiva», oppure
+                // «Disconnetti» nelle impostazioni di Android) si dice che cosa controllare; il motivo resta anche nella
+                // schermata, per chi apre l'app più tardi.
                 val notice = VpnStop.closedFromOutside(permissionLost = !permission, foreground = foreground)
                 store.vpnWanted = false
                 stopPolling()
@@ -183,11 +193,19 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         base = config
         useLan = VpnEndpointChoice.onServerLan(config.lanEndpoint, networks.addresses())
         _state.value = TunnelSnapshot(TunnelPhase.Starting, profile.shortAddress, usingLan = useLan)
+        // Subito dopo un nostro spegnimento il servizio VPN vecchio di GoBackend può non essersi ancora chiuso: si aspetta,
+        // altrimenti la libreria lo riusa e quando si chiude si porta via il tunnel nuovo.
+        val sinceStop = System.currentTimeMillis() - stoppedAt
+        val wait = LateClose.waitBeforeConnect(sinceStop)
+        if (wait > 0) Thread.sleep(wait)
         val error = apply(store.exitWanted)
         if (error != null) return fail(error)
+        // Se si chiude lo stesso in ritardo, il rimedio di LateClose lo rimette su invece di dire «spenta da fuori».
+        if (LateClose.armsAfterConnect(sinceStop)) switchedAt = System.currentTimeMillis()
         store.vpnWanted = true
         _state.value = TunnelSnapshot(TunnelPhase.Up, profile.shortAddress, startedAt = Instant.now(), usingLan = useLan)
         startPolling()
+        onProblem(null)
         return null
     }
 
@@ -207,6 +225,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         } catch (_: Exception) {
         } finally {
             reconfiguring = false
+            // GoBackend ha chiesto al suo servizio VPN di chiudersi (stopSelf): la chiusura vera arriva un po' dopo.
+            stoppedAt = System.currentTimeMillis()
         }
         base = null
         _state.value = TunnelSnapshot()

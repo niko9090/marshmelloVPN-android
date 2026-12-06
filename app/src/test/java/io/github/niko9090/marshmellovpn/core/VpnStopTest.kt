@@ -8,13 +8,16 @@ import org.junit.Test
 /** Che cosa si dice quando la VPN si spegne da fuori (un'altra app VPN, Android) e quando manca il permesso VPN. */
 class VpnStopTest {
     @Test
-    fun `permesso passato a un'altra app - si dice di spegnerla e di togliere VPN sempre attiva`() {
+    fun `permesso perso - un'altra app VPN oppure Disconnetti nelle impostazioni di Android, senza dare la colpa`() {
+        // Con «Disconnetti» nelle impostazioni VPN di Android il permesso si perde come quando un'altra app prende il posto:
+        // il testo vale per tutti e due i casi.
         val notice = VpnStop.closedFromOutside(permissionLost = true, foreground = true)
         assertEquals(
-            "Un'altra app VPN (per esempio Tailscale) ha preso il posto di marshmelloVPN: Android ne tiene accesa una sola. " +
-                "Spegnila e, se nelle impostazioni VPN di Android ha «VPN sempre attiva», toglila; poi premi «Collega».",
+            "La VPN è stata spenta da Android o da un'altra app VPN (per esempio Tailscale): Android ne tiene accesa una sola. " +
+                "Se usi un'altra VPN, spegnila e togli la sua «VPN sempre attiva»; poi premi «Collega».",
             notice.text,
         )
+        assertFalse(notice.text.contains("ha preso il posto"))
     }
 
     @Test

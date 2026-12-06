@@ -3,11 +3,14 @@
 ## 1.0.1
 
 **VPN**
-- Se un'altra app VPN (per esempio Tailscale) si riprende il posto, marshmelloVPN adesso lo dice invece di spegnersi in
-  silenzio: Android tiene accesa una VPN sola. Il messaggio spiega di spegnere l'altra app e, se nelle impostazioni VPN
-  di Android ha «VPN sempre attiva», di toglierla; poi basta premere «Collega». Resta scritto nella schermata e, con
-  l'app chiusa, arriva come notifica. Se la VPN la spegne Android, lo dice lo stesso.
+- Se la VPN viene spenta da Android o da un'altra app VPN (per esempio Tailscale), marshmelloVPN adesso lo dice invece
+  di spegnersi in silenzio: Android tiene accesa una VPN sola. Se usi un'altra VPN, il messaggio spiega di spegnerla e
+  di togliere la sua «VPN sempre attiva»; poi basta premere «Collega». Resta scritto nella schermata e, con l'app
+  chiusa, arriva come notifica.
 - Quando manca il permesso VPN di Android, il messaggio ricorda che un'altra app VPN con «VPN sempre attiva» lo blocca.
+- Importare un file o cambiare account con la VPN accesa, «Registra di nuovo» oppure «Scollega» seguito subito da
+  «Collega» non spengono più la VPN appena riaccesa: l'app aspetta un attimo che quella di prima si chiuda del tutto.
+- La notifica «Problema con la VPN» sparisce quando la VPN si ricollega.
 
 **Account**
 - Importare di nuovo lo stesso account con un altro nome del telefono non lascia più nell'account la registrazione
