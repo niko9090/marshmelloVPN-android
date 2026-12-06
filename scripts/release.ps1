@@ -33,7 +33,7 @@ function Get-ReleaseNotes([string]$ver) {
     $changelog = Join-Path $root 'CHANGELOG.md'
     if (-not (Test-Path $changelog)) { throw "CHANGELOG.md non trovato: impossibile ricavare le note della versione $ver (oppure passare -Notes)." }
     $text = Get-Content -LiteralPath $changelog -Raw -Encoding UTF8
-    $pattern = "(?ms)^## $([regex]::Escape($ver))\s*$(.*?)(?=^## |\z)"
+    $pattern = '(?ms)^## ' + [regex]::Escape($ver) + '\s*$(.*?)(?=^## |\z)'   # apici singoli: $( non è un'espressione
     $m = [regex]::Match($text, $pattern)
     if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) {
         throw "Nel CHANGELOG.md manca la sezione «## $ver» (o è vuota): aggiungerla prima del rilascio (oppure passare -Notes)."
@@ -58,7 +58,13 @@ function Find-Jdk {
         $candidates += Get-ChildItem -LiteralPath $adoptium -Directory -Filter 'jdk-21*' | Sort-Object Name -Descending | ForEach-Object { $_.FullName }
     }
     foreach ($c in $candidates) {
-        if (Test-Path (Join-Path $c 'bin\java.exe')) { return $c }
+        if (-not (Test-Path (Join-Path $c 'bin\java.exe'))) { continue }
+        # Serve Java 17 o più recente: il file «release» del JDK dice la versione (JAVA_VERSION="1.8.0_482" o "17.0.13").
+        $release = Join-Path $c 'release'
+        if (-not (Test-Path $release)) { continue }
+        if ((Get-Content -LiteralPath $release -Raw) -notmatch 'JAVA_VERSION="(\d+)(?:\.(\d+))?') { continue }
+        $javaMajor = if ($Matches[1] -eq '1') { [int]$Matches[2] } else { [int]$Matches[1] }
+        if ($javaMajor -ge 17) { return $c }
     }
     throw 'Non trovo un JDK 17 o più recente che funzioni (JAVA_HOME, %USERPROFILE%\.gradle\jdks\*17*, C:\Program Files\Eclipse Adoptium\jdk-21*).'
 }
