@@ -6,9 +6,10 @@ repository GitHub, niente push, niente release, niente chiavi di firma create.
 
 ## Storia
 
-Un solo commit, «marshmelloVPN per Android 1.0.0». La storia di costruzione (cinque commit: core, app, documenti,
+Primo commit «marshmelloVPN per Android 1.0.0». La storia di costruzione (cinque commit: core, app, documenti,
 accensione, rapporto) è stata riscritta dopo la revisione, prima di qualsiasi push, perché due documenti contenevano
-percorsi locali (voce C2).
+percorsi locali (voce C2). Sopra c'è un secondo commit con le correzioni del secondo controllo (N1–N4, in fondo a
+questo rapporto).
 
 ## Come è fatta
 
@@ -333,3 +334,61 @@ privati; l'elenco non si ripete qui proprio per non scriverle nel repository): n
 che contiene il percorso dell'SDK, è ignorato da git). Poi la storia è stata sostituita da un solo commit su un ramo orfano, i
 riferimenti vecchi sono stati cancellati (`git reflog expire --expire=now --all`, `git gc --prune=now`) e la stessa
 ricerca è stata ripetuta su tutti gli oggetti rimasti nel repository (`git cat-file --batch-all-objects`).
+
+### Dopo il secondo controllo (N1–N4)
+
+Il secondo controllo è in fondo a `docs/revisione.md`. Le decisioni del coordinatore sono state seguite alla lettera.
+
+- **N1 (importante) — Sistemato.** Nuovo `core/CleartextPolicy.kt`: `CleartextPolicy.route(host, tunnelUp,
+  tunnelNetworks, vpnAddress, localAddresses)` decide da dove passerebbe una richiesta `http://`:
+  - `Tunnel`: VPN accesa e indirizzo dentro le reti del tunnel (AllowedIPs del profilo applicato, con l'uscita da casa
+    anche `0.0.0.0/0`, da `TunnelManager.tunnelNetworks()`);
+  - `Lan`: un IPv4 del telefono su Wi-Fi o cavo nella stessa /24 dell'indirizzo (l'IP del server di casa scritto a mano).
+    La /24 dell'indirizzo VPN del telefono non vale mai come rete locale: un bar con la rete 10.66.0.0/24 non riceve
+    niente;
+  - `Blocked`: tutto il resto, compresi nomi e IP pubblici.
+
+  `SyncClient.send` guarda la regola prima di ogni richiesta `http://`: se è `Blocked` la richiesta non parte
+  (`CleartextBlockedException`, «Server raggiungibile solo con la VPN accesa…», mostrata nella plancia, negli invii e
+  negli errori di accesso). L'app collega la regola allo stato del tunnel e alle reti del telefono in `AppGraph.start`.
+  Il nuovo accesso automatico (che manda il segreto di accesso) si fa solo per `https://` o `Tunnel`. Con `Lan` ci si
+  ferma e si chiede la password (`AccountSession.MANUAL_ON_LAN`); con `Blocked` non parte niente. Importazione e
+  accesso salvano sempre come principale il primo indirizzo permesso del file (quello pubblico `https://`).
+  L'indirizzo interno va in `account.serverInterno`, anche quando arriva dal modulo riempito dal file, ed è solo un
+  ripiego:
+  - `AccountSession.call` lo usa solo con la VPN accesa (`SyncClient.insideUsable`: `https://` oppure `Tunnel`, mai
+    `Lan`) e solo se la richiesta al principale non è partita (`nothingSent()`: fermata, nome sconosciuto, connessione
+    rifiutata o mai aperta). Un invio a metà non si ripete;
+  - dopo un ripiego riuscito si parte dall'interno per 5 minuti.
+
+  Lo stesso ripiego c'è in accesso, registrazione e nuovo accesso a mano. In più `followRedirects(false)` sul client
+  del server. README e CHANGELOG lo spiegano.
+- **N2 — Sistemato.** `IpText.parseIpv4` rifiuta le parti con zero iniziale («010», «01»), oltre a tutto ciò che non è un
+  numero decimale da 0 a 255. Quindi `http://010.0.0.1` e `http://172.016.0.1` non passano più la regola.
+- **N3 — Sistemato.** `Poller.checkPhone` rilegge `store.profile` e la chiave dopo la chiamata al server. Tocca il
+  profilo solo se è ancora lo stesso telefono (stesso indirizzo, stessa chiave, non manuale) e scrive il nome su
+  quello riletto.
+- **N4 — Sistemato** (la strada più semplice e sicura). Con una conferma già aperta, il file nuovo si ignora: si
+  controlla prima e dopo la lettura, e nella finestra aperta compare «È arrivato un altro file di configurazione e
+  l'ho ignorato: prima conferma o annulla questo.». Il file sotto il dito dell'utente, il nome e la casella non
+  cambiano.
+- Nella sezione C2 di `docs/revisione.md` i frammenti di percorso cercati sono descritti a parole, come nel resto dei
+  documenti.
+
+Prove e build: `gradlew test assembleDebug lintDebug` (JDK 17 di Gradle, senza `assembleRelease` come chiesto):
+**BUILD SUCCESSFUL**.
+- Prove JVM: **99 su 99 passate** (0 fallite, 0 saltate) sia in `testDebugUnitTest` sia in `testReleaseUnitTest`.
+- Prove nuove:
+  - `CleartextPolicyTest` (7 prove): interno solo con la VPN accesa; Wi-Fi altrui con la stessa rete; indirizzo di casa
+    dallo stesso Wi-Fi o dal tunnel; mai nomi e IP pubblici; reti CIDR; IPv4 senza zeri iniziali; `requireAllowed`
+    con zeri iniziali;
+  - `CleartextSessionTest` (6 prove, con MockWebServer): richiesta fermata senza traffico; nessun `/v1/login` fuori
+    dal tunnel; nuovo accesso dentro il tunnel; ripiego sull'interno solo con la VPN accesa; un 502 non passa
+    all'interno; quando l'interno si usa.
+- `SyncClientTest` imposta la strada `Tunnel` per MockWebServer.
+- Lint (`lintDebug`): **0 errori**; 9 avvisi `GradleDependency` e 1 informazione `AutoboxingStateCreation`, come prima.
+- APK di debug: `app/build/outputs/apk/debug/app-debug.apk`, 15 687 043 byte. Questa volta `app\build` resta, per la
+  prova nell'emulatore; `gradlew --stop` alla fine.
+- Non provato su un telefono: la regola dell'`http://` con la VPN vera e il Wi-Fi vero.
+
+Dati personali: stessa ricerca di prima su tutti i file del repository, nessun risultato.

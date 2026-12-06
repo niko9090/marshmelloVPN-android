@@ -32,6 +32,9 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
     override val serverUrl: String get() = prefs.getString(K_SERVER, "") ?: ""
     override val username: String get() = prefs.getString(K_USER, "") ?: ""
 
+    /** Indirizzo «http://» del server dentro il tunnel (dal file di configurazione): solo ripiego con la VPN accesa. */
+    override val serverUrlInside: String get() = prefs.getString(K_SERVER_INSIDE, "") ?: ""
+
     override fun password(): String? = box.decrypt(prefs.getString(K_PASSWORD, null))
 
     override fun token(): String? = box.decrypt(prefs.getString(K_TOKEN, null))
@@ -42,9 +45,10 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
 
     val signedIn: Boolean get() = username.isNotEmpty() && serverUrl.isNotEmpty() && prefs.contains(K_PASSWORD)
 
-    fun saveAccount(serverUrl: String, username: String, password: String, token: String?) {
+    fun saveAccount(serverUrl: String, username: String, password: String, token: String?, serverUrlInside: String = "") {
         prefs.edit()
             .putString(K_SERVER, serverUrl)
+            .putString(K_SERVER_INSIDE, serverUrlInside)
             .putString(K_USER, username)
             .putString(K_PASSWORD, box.encrypt(password))
             .putString(K_TOKEN, token?.let { box.encrypt(it) })
@@ -69,7 +73,7 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         set(value) = prefs.edit().putString(K_SIGN_IN_REASON, value).apply()
 
     fun clearAccount() {
-        prefs.edit().remove(K_SERVER).remove(K_USER).remove(K_PASSWORD).remove(K_TOKEN).remove(K_NEEDS_SIGN_IN).remove(K_SIGN_IN_REASON).apply()
+        prefs.edit().remove(K_SERVER).remove(K_SERVER_INSIDE).remove(K_USER).remove(K_PASSWORD).remove(K_TOKEN).remove(K_NEEDS_SIGN_IN).remove(K_SIGN_IN_REASON).apply()
     }
 
     // ---------- profilo VPN ----------
@@ -106,6 +110,11 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
     var setupServerHint: String
         get() = prefs.getString(K_HINT_SERVER, "") ?: ""
         set(value) = prefs.edit().putString(K_HINT_SERVER, value).apply()
+
+    /** L'indirizzo interno del file che ha riempito il modulo (va salvato con l'account se si usa quel server). */
+    var setupInsideHint: String
+        get() = prefs.getString(K_HINT_INSIDE, "") ?: ""
+        set(value) = prefs.edit().putString(K_HINT_INSIDE, value).apply()
 
     var setupCodeHint: String?
         get() = box.decrypt(prefs.getString(K_HINT_CODE, null))
@@ -160,6 +169,8 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
 
     private companion object {
         const val K_SERVER = "account.server"
+        const val K_SERVER_INSIDE = "account.serverInterno"
+        const val K_HINT_INSIDE = "avvio.serverInterno"
         const val K_USER = "account.utente"
         const val K_PASSWORD = "account.password"
         const val K_TOKEN = "account.token"

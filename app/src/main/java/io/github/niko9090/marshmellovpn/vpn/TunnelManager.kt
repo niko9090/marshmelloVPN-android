@@ -97,6 +97,16 @@ class TunnelManager(private val context: Context, private val store: Store, priv
 
     val isUp: Boolean get() = _state.value.phase == TunnelPhase.Up
 
+    /**
+     * Le reti che adesso passano dal tunnel (AllowedIPs del profilo applicato, con l'uscita da casa anche 0.0.0.0/0);
+     * vuoto se la VPN non è su. Servono a decidere quando si può usare un server «http://».
+     */
+    fun tunnelNetworks(): List<String> {
+        val b = base ?: return emptyList()
+        if (!isUp) return emptyList()
+        return WireGuardConfig.splitList(TunnelPlan.build(b, useLan, exitApplied).allowedIPs)
+    }
+
     /** Intent per il permesso VPN di Android, o null se c'è già. */
     fun permissionIntent(): Intent? = VpnService.prepare(context)
 

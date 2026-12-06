@@ -30,8 +30,13 @@ Hai tre strade:
   VPN, senza plancia e senza file).
 
 L'indirizzo del server va scritto con `https://`. `http://` (senza cifratura) si accetta solo verso gli indirizzi IP
-della rete di casa o della VPN (10.x.x.x, 172.16–31.x.x, 192.168.x.x), come l'indirizzo interno del server
-`http://10.66.0.1:8787` che passa nel tunnel.
+della rete di casa o della VPN (10.x.x.x, 172.16–31.x.x, 192.168.x.x), e anche così l'app lo usa solo quando la
+richiesta non può finire a qualcun altro: con la VPN accesa, se l'indirizzo passa dal tunnel, oppure (per l'IP del
+server di casa scritto a mano) quando il telefono è sul Wi-Fi della stessa rete. Altrove la richiesta non parte e
+l'app dice «Server raggiungibile solo con la VPN accesa». Dal file di configurazione si salva sempre l'indirizzo
+pubblico `https://`; quello interno (per esempio `http://10.66.0.1:8787`) serve solo di ripiego, con la VPN accesa,
+quando il pubblico non risponde (succede da casa con i router senza «hairpin NAT»). Con un indirizzo `http://` fuori
+dalla VPN l'accesso scaduto non si rifà da solo: l'app chiede la password.
 
 Il nome del telefono nella rete viene dal modello (per esempio «Pixel 8») e si può cambiare. Se nel tuo account c'è
 già un dispositivo con lo stesso nome (per esempio un altro telefono uguale in famiglia), marshmelloVPN non lo

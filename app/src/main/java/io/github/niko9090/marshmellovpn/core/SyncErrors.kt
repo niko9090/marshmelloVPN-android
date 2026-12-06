@@ -12,11 +12,21 @@ class SyncServerException(
  * Il server non risponde (rete assente, indirizzo sbagliato, tempo scaduto), oppure il proxy davanti al server risponde
  * ma il servizio dietro è spento (502/504: [serverDown]).
  */
-class SyncUnreachableException(
+open class SyncUnreachableException(
     message: String,
     cause: Throwable? = null,
     val serverDown: Boolean = false,
-) : Exception(message, cause)
+) : Exception(message, cause) {
+    /**
+     * La richiesta non è arrivata al server (fermata prima, nome sconosciuto, connessione rifiutata o mai aperta): si
+     * può riprovare da un altro indirizzo senza rischiare di fare due volte la stessa cosa.
+     */
+    fun nothingSent(): Boolean {
+        val c = cause
+        return this is CleartextBlockedException || c is java.net.UnknownHostException || c is java.net.ConnectException ||
+            c is java.net.NoRouteToHostException || (c is java.net.SocketTimeoutException && c.message?.contains("connect", ignoreCase = true) == true)
+    }
+}
 
 /** Serve di nuovo l'accesso: la password salvata non è più accettata (`invalid_credentials`) o non c'è. */
 class SignInRequiredException(message: String) : Exception(message)
@@ -30,6 +40,7 @@ object SyncErrorText {
 
     /** Spiegazione breve per una riga di stato («Accesso non riuscito: …»). */
     fun explain(e: Throwable): String = when {
+        e is CleartextBlockedException -> CleartextPolicy.BLOCKED_TEXT.replaceFirstChar { it.lowercase() }
         e is SyncUnreachableException && e.serverDown -> "il server è spento o si sta riavviando, riprova fra qualche minuto."
         e is SyncUnreachableException -> "il server non risponde (controlla la connessione a Internet)."
         e is SyncServerException && e.code == "invalid_credentials" -> "utente o password sbagliati."

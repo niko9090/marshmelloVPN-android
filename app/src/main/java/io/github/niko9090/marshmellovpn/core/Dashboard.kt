@@ -89,6 +89,7 @@ object DashboardModel {
     }
 
     fun fromError(e: Throwable): DashboardView = when {
+        e is CleartextBlockedException -> fail(DashboardStatus.Unreachable, CleartextPolicy.BLOCKED_TEXT)
         e is SyncUnreachableException && e.serverDown -> fail(DashboardStatus.Unreachable,
             "Il server di sincronizzazione è spento o si sta riavviando. Riprova tra poco.")
         e is SyncUnreachableException -> fail(DashboardStatus.Unreachable,

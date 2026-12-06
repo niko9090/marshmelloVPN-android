@@ -95,6 +95,8 @@ object IpText {
         for (i in 0 until 4) {
             val p = parts[i]
             if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return null
+            // Niente zeri iniziali: «010» per qualcuno è ottale (8), quindi «010.0.0.1» non è 10.0.0.1.
+            if (p.length > 1 && p[0] == '0') return null
             val n = p.toInt()
             if (n > 255) return null
             out[i] = n

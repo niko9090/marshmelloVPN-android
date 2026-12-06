@@ -12,6 +12,9 @@
 - Il nome del telefono nella rete viene dal modello e si può cambiare. Se nell'account c'è già un dispositivo con lo
   stesso nome, l'app propone un nome libero invece di sostituirlo. Le chiavi nascono sul telefono: al server va solo
   la chiave pubblica; password e chiave privata restano cifrate sul telefono.
+- Un server `http://` (senza cifratura) si usa solo dentro la VPN accesa o, per l'IP del server di casa, dallo stesso
+  Wi-Fi: su altre reti la richiesta non parte. Dal file si salva l'indirizzo pubblico `https://`; quello interno serve
+  solo di ripiego con la VPN accesa.
 
 **VPN**
 - Il grande pulsante «Collega» con il marshmallow: verde e felice da collegata, giallo mentre si collega, rosso e triste

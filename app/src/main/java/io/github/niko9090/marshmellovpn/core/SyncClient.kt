@@ -33,6 +33,9 @@ import java.util.concurrent.TimeUnit
 class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
     val baseUrl: String = ServerUrl.normalize(baseUrl)
     private val base: HttpUrl = this.baseUrl.toHttpUrl()
+
+    /** Da dove passerebbe adesso una richiesta a questo server: [CleartextRoute.Tunnel] anche per ogni «https://». */
+    fun route(): CleartextRoute = if (base.isHttps) CleartextRoute.Tunnel else cleartextRoute(base.host)
     private val quick: OkHttpClient = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
     private val transfer: OkHttpClient = http.newBuilder()
         .callTimeout(30, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).writeTimeout(2, TimeUnit.MINUTES).build()
@@ -47,11 +50,28 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
         /** User-Agent di ogni chiamata (niente dati dell'utente). */
         var userAgent: String = "marshmelloVPN-Android"
 
+        /**
+         * Da dove passerebbe adesso una richiesta «http://» verso questo host (vedi [CleartextPolicy]). Di base da
+         * nessuna parte: l'app lo collega allo stato del tunnel e alle reti del telefono.
+         */
+        @Volatile
+        var cleartextRoute: (host: String) -> CleartextRoute = { CleartextRoute.Blocked }
+
+        /**
+         * L'indirizzo interno del server (per esempio `http://10.66.0.1:8787`) si può usare adesso? Un «http://» solo con
+         * la VPN accesa e l'indirizzo dentro le reti del tunnel; mai per la sola rete locale.
+         */
+        fun insideUsable(url: String): Boolean {
+            val u = runCatching { ServerUrl.normalize(url).toHttpUrl() }.getOrNull() ?: return false
+            return u.isHttps || cleartextRoute(u.host) == CleartextRoute.Tunnel
+        }
+
         fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
-            // Mai da https a http per un reindirizzamento: il token viaggerebbe in chiaro.
+            // Nessun reindirizzamento: il server non ne usa, e un 307 manderebbe altrove anche il segreto di accesso.
+            .followRedirects(false)
             .followSslRedirects(false)
             .build()
     }
@@ -235,6 +255,8 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
     /** Esegue la chiamata e traduce rete e codici HTTP nelle eccezioni del contratto. La risposta va chiusa. */
     private fun send(client: OkHttpClient, request: Request): Response {
+        // «http://» solo dentro il tunnel o nella rete di casa: altrimenti la richiesta (col token) non parte.
+        if (!request.url.isHttps && cleartextRoute(request.url.host) == CleartextRoute.Blocked) throw CleartextBlockedException(baseUrl)
         val response = try {
             client.newCall(request).execute()
         } catch (e: InterruptedIOException) {

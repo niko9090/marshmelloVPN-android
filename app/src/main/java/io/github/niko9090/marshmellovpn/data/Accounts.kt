@@ -23,6 +23,8 @@ data class SignInRequest(
     val phoneName: String,
     val register: Boolean = false,
     val registrationCode: String? = null,
+    /** L'indirizzo interno del server (dal file): solo ripiego con la VPN accesa, mai salvato come principale. */
+    val serverUrlInside: String = "",
 )
 
 /** Esito dell'importazione di un file di configurazione. */
@@ -59,7 +61,26 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         require(req.username.isNotBlank()) { "Scrivi il nome utente." }
         require(req.password.isNotEmpty()) { "Scrivi la password." }
         val url = ServerUrl.requireAllowed(req.serverUrl)
-        val client = SyncClient(url)
+        // L'indirizzo interno arriva dal file (anche passando dal modulo riempito dal file, se il server è lo stesso).
+        val insideText = req.serverUrlInside.ifBlank {
+            if (store.setupServerHint.isNotBlank() && sameServer(store.setupServerHint, url)) store.setupInsideHint else ""
+        }
+        val inside = insideText.takeIf { it.isNotBlank() }?.let { runCatching { ServerUrl.requireAllowed(it) }.getOrNull() }
+            ?.takeIf { it != url } ?: ""
+        try {
+            signInVia(SyncClient(url), req, name, url, inside)
+        } catch (e: SyncUnreachableException) {
+            // Da casa l'indirizzo pubblico può non rispondere (router senza «hairpin NAT»): con la VPN accesa si passa
+            // dall'indirizzo interno, ma come principale si salva sempre quello pubblico.
+            if (!e.nothingSent() || inside.isEmpty() || !SyncClient.insideUsable(inside)) throw e
+            signInVia(SyncClient(inside), req, name, url, inside)
+        }
+    }
+
+    private fun sameServer(a: String, b: String): Boolean =
+        runCatching { ServerUrl.normalize(a) == ServerUrl.normalize(b) }.getOrDefault(false)
+
+    private fun signInVia(client: SyncClient, req: SignInRequest, name: String, url: String, inside: String) {
         val user = req.username.trim()
         val secret = SyncCrypto.authSecret(req.username, req.password)
         if (req.register) {
@@ -73,15 +94,15 @@ class Accounts(private val store: Store, private val session: AccountSession) {
                 } catch (_: SyncServerException) {
                     throw e
                 }
-                registerPhone(client, token, url, user, req.password, name)
+                registerPhone(client, token, url, inside, user, req.password, name)
                 return
             }
         }
         val token = client.login(user, secret, name)
-        registerPhone(client, token, url, user, req.password, name)
+        registerPhone(client, token, url, inside, user, req.password, name)
     }
 
-    private fun registerPhone(client: SyncClient, token: String, url: String, user: String, password: String, name: String) {
+    private fun registerPhone(client: SyncClient, token: String, url: String, inside: String, user: String, password: String, name: String) {
         // Il server, con lo stesso nome e una chiave nuova, sostituisce la chiave del dispositivo che c'è già: prima si guarda.
         val devices = client.listDevices(token)
         val clash = devices.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -93,8 +114,9 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         val grant = client.requestVpnDevice(token, name, keys.publicKey)
         store.savePrivateKey(keys.privateKey)
         store.profile = VpnProfile(deviceName = name).withGrant(grant)
-        store.saveAccount(url, user, password, token)
+        store.saveAccount(url, user, password, token, inside)
         store.setupServerHint = ""
+        store.setupInsideHint = ""
         store.setupCodeHint = null
         session.forget()
     }
@@ -105,8 +127,15 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         val url = ServerUrl.requireAllowed(store.serverUrl)
         val user = store.username
         val name = store.profile?.deviceName ?: "Telefono"
-        val token = SyncClient(url).login(user, SyncCrypto.authSecret(user, password), name)
-        store.saveAccount(url, user, password, token)
+        val inside = store.serverUrlInside
+        val secret = SyncCrypto.authSecret(user, password)
+        val token = try {
+            SyncClient(url).login(user, secret, name)
+        } catch (e: SyncUnreachableException) {
+            if (!e.nothingSent() || inside.isBlank() || !SyncClient.insideUsable(inside)) throw e
+            SyncClient(inside).login(user, secret, name)
+        }
+        store.saveAccount(url, user, password, token, inside)
         session.forget()
     }
 
@@ -155,35 +184,28 @@ class Accounts(private val store: Store, private val session: AccountSession) {
             )
             return ImportResult.Ready("Profilo WireGuard importato. Senza account la plancia dei PC e i file non ci sono.$warning")
         }
+        // Principale: il primo indirizzo permesso (quello pubblico «https://» se c'è); se nessuno lo è, si dice perché.
+        // L'interno resta solo come ripiego con la VPN accesa.
+        val allowed = file.serverCandidates().filter { runCatching { ServerUrl.requireAllowed(it) }.isSuccess }
+        if (allowed.isEmpty()) file.serverCandidates().firstOrNull()?.let { ServerUrl.requireAllowed(it) }
+        val server = allowed.firstOrNull() ?: throw IllegalArgumentException("Nel file manca l'indirizzo del server.")
+        val inside = file.serverUrlInside.takeIf { it.isNotEmpty() && it in allowed && it != server } ?: ""
         if (file.hasAccount) {
-            var last: Exception? = null
-            // Solo gli indirizzi permessi (niente «http://» verso nomi pubblici); se nessuno lo è, si dice perché.
-            val allowed = file.serverCandidates().filter { runCatching { ServerUrl.requireAllowed(it) }.isSuccess }
-            if (allowed.isEmpty()) file.serverCandidates().firstOrNull()?.let { ServerUrl.requireAllowed(it) }
             // Con un account già presente è un cambio di account: il telefono si toglie anche dal vecchio.
             val hadAccount = store.signedIn && store.profile?.manual == false
             val enter: (SignInRequest) -> String? = { req -> if (hadAccount) changeAccount(req) else { signIn(req); null } }
-            for (url in allowed) {
-                try {
-                    val req = SignInRequest(url, file.username, file.password, phoneName)
-                    val warning = try {
-                        enter(req)
-                    } catch (e: SyncServerException) {
-                        // Account non ancora creato ma il file ha il codice: mi registro e riprovo.
-                        if (e.code != "invalid_credentials" || file.registrationCode.isEmpty()) throw e
-                        enter(req.copy(register = true, registrationCode = file.registrationCode))
-                    }
-                    return ImportResult.Ready(warning ?: "Fatto: account «${file.username}» e VPN pronti.")
-                } catch (e: SyncUnreachableException) {
-                    last = e
-                }
+            val req = SignInRequest(server, file.username, file.password, phoneName, serverUrlInside = inside)
+            val warning = try {
+                enter(req)
+            } catch (e: SyncServerException) {
+                // Account non ancora creato ma il file ha il codice: mi registro e riprovo.
+                if (e.code != "invalid_credentials" || file.registrationCode.isEmpty()) throw e
+                enter(req.copy(register = true, registrationCode = file.registrationCode))
             }
-            throw last ?: IllegalArgumentException("Nel file manca l'indirizzo del server.")
+            return ImportResult.Ready(warning ?: "Fatto: account «${file.username}» e VPN pronti.")
         }
-        val server = file.serverCandidates().firstOrNull { runCatching { ServerUrl.requireAllowed(it) }.isSuccess }
-            ?: file.serverCandidates().firstOrNull()?.let { ServerUrl.requireAllowed(it) }
-            ?: throw IllegalArgumentException("Nel file manca l'indirizzo del server.")
         store.setupServerHint = server
+        store.setupInsideHint = inside
         store.setupCodeHint = file.registrationCode
         val message = if (file.registrationCode.isNotEmpty()) "Il file contiene il codice di registrazione: scegli nome utente e password e premi «Registrati»."
         else "Il file dice qual è il server: accedi con il tuo account."
@@ -195,7 +217,7 @@ class Accounts(private val store: Store, private val session: AccountSession) {
      * Restituisce un avviso se la vecchia registrazione è rimasta.
      */
     fun changeAccount(req: SignInRequest): String? {
-        val old = OldAccount(store.serverUrl, store.username, store.password(), store.token(), store.profile?.deviceName)
+        val old = OldAccount(store.serverUrl, store.serverUrlInside, store.username, store.password(), store.token(), store.profile?.deviceName)
         signIn(req)
         val oldName = old.name ?: return null
         if (old.url.isEmpty()) return null
@@ -262,12 +284,14 @@ class Accounts(private val store: Store, private val session: AccountSession) {
 
     private class OldAccount(
         val url: String,
+        val inside: String,
         val user: String,
         private val pass: String?,
         private var tok: String?,
         val name: String?,
     ) : AccountVault {
         override val serverUrl: String get() = url
+        override val serverUrlInside: String get() = inside
         override val username: String get() = user
         override fun password(): String? = pass
         override fun token(): String? = tok

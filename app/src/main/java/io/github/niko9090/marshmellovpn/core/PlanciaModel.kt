@@ -120,6 +120,7 @@ object FileModel {
     fun savedText(where: String): String = "File salvato in $where"
 
     fun sendError(e: Throwable): String = when {
+        e is CleartextBlockedException -> "File non inviato. " + CleartextPolicy.BLOCKED_TEXT
         e is SyncUnreachableException -> "Il server non risponde: il file non è stato inviato."
         e is SignInRequiredException -> "L'accesso all'account non è più valido: rifai l'accesso con «Accedi…»."
         e is SyncServerException && e.status == 401 -> "L'accesso all'account non è più valido: rifai l'accesso con «Accedi…»."
@@ -135,6 +136,7 @@ object FileModel {
     const val DEVICE_UNKNOWN = "Il server non conosce più questo telefono con il nome salvato (forse è stato rinominato o tolto dalla rete da un PC): aggiorna la plancia o registralo di nuovo."
 
     fun receiveError(e: Throwable): String = when {
+        e is CleartextBlockedException -> "File non scaricato. " + CleartextPolicy.BLOCKED_TEXT
         e is SyncUnreachableException -> "Il server non risponde: il file non è stato scaricato. Riprova più tardi."
         e is SyncServerException && e.code == "not_found" -> "Il file non è più disponibile sul server."
         e is SyncServerException -> e.message ?: e.code

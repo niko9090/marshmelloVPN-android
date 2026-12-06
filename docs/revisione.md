@@ -445,3 +445,82 @@ sulla rete mobile consuma batteria.
   - JSON fra PC in camelCase con i null omessi, compatibile con `JsonSerializerDefaults.Web`; UDP 51830.
   - Endpoint LAN con la stessa /24.
   - Uscita da casa: `0.0.0.0/0` aggiunto, DNS di riserva `1.1.1.1, 9.9.9.9`, prova TCP 1.1.1.1:443 entro 5 s.
+
+---
+
+## Secondo controllo
+
+Data: 6 dicembre 2026. Controllo mirato, in sola lettura e senza compilare, del commit `84e0686` («marshmelloVPN per
+Android 1.0.0», unico commit del repository) contro questa revisione e la sezione «Correzioni dopo la revisione» di
+`docs/rapporto-costruzione.md`. Le righe qui sotto sono quelle di `84e0686`.
+
+**Esito: da sistemare prima di pubblicare (1 importante nuovo).** Tutti i critici e gli importanti della prima
+revisione sono sistemati; la correzione di I3 apre però un problema nuovo (N1).
+
+### Critici e importanti della prima revisione
+
+| Voce | Esito | Prove |
+|---|---|---|
+| C1 | **Sistemato** | Manifesto `AndroidManifest.xml:63-79`: solo `content`, niente `BROWSABLE`, niente `file`, niente `application/json`. `MainActivity.kt:142`: VIEW solo `content://`. L'unica strada verso `Accounts.import` è `AppViewModel.confirmImport` (`AppViewModel.kt:180-204`), chiamata solo dal pulsante della finestra (`ImportConfirm.kt:117`); VIEW, menu e primo avvio passano tutti da `importFrom` → `previewImport` (`MainActivity.kt:73,142,162-175`; `AppViewModel.kt:163-173`), che legge senza toccare niente (`Accounts.kt:121`). SEND e SEND_MULTIPLE non importano mai (portano solo alla scelta del PC). Con la VPN accesa la finestra lo dice (`ImportConfirm.kt:86`) e la VPN si ricollega solo dopo la conferma (`AppViewModel.kt:206-218`). La finestra c'è anche sopra il primo avvio (`MainActivity.kt:108`). Rete `/0` e `http://` non permesso segnalati (`ImportSummary.kt:46-50`). |
+| C2 | **Sistemato** | Un solo riferimento (`refs/heads/main`), reflog vuoto, nessuno stash, 118 oggetti raggiungibili = 118 oggetti totali (nessun oggetto orfano). Ricerca senza distinzione di maiuscole in **tutti** gli oggetti (`git cat-file --batch-all-objects`, blob, alberi e commit) di: nome utente del PC, percorsi locali di Windows (cartella dell'utente, dei documenti e dei dati delle app), marca del NAS e suoi domini, nomi delle altre cartelle e progetti privati indicati dal coordinatore, servizi DNS dinamici: **nessun risultato**. Nessun dominio reale: gli URL presenti sono `example.com`, IP privati di esempio, GitHub, Android, Apache. «registrationCode» compare solo come nome di campo; l'unico valore è un segnaposto nelle prove; i due `.rdpmconfig` di prova sono identici agli esempi pubblici del client Windows. Autore del commit con indirizzo `users.noreply.github.com`. |
+| I1 | **Sistemato** | `AccountSession.kt:63-75`: `password_changed` come `invalid_credentials` (token tolto, nessun altro tentativo, `SignInRequiredException`). Motivo salvato e mostrato (`MarshmelloApp.kt:42-46`, `Poller.kt:88-92,114-118`, `HomeScreen.kt:136-137,189`). |
+| I2 | **Sistemato** | `Accounts.kt:84-91`: prima del `POST /v1/vpn/devices` si leggono i dispositivi; stesso nome (senza maiuscole, come `NOCASE` del server) con un'altra chiave → `NameTakenException` con il primo nome libero. `VpnProfile.kt:120-131` (`freeName`): base ripulita con le regole del server, suffisso « 2», « 3»…, taglio a 64 **prima** del suffisso, `trimEnd` (niente spazi ai bordi), solo caratteri ammessi. Il nome proposto torna nel modulo (`SetupScreen.kt:62-66`) e nella conferma (`AppViewModel.kt:198-199`). |
+| I3 | **Sistemato, ma vedi N1 e N2** | `network_security_config.xml:10`; `ServerUrl.kt:42-66`; `requireAllowed` in accesso, nuovo accesso e importazione (`Accounts.kt:61,105,161-162,183-184`); `followSslRedirects(false)` (`SyncClient.kt:55`, `UpdateManager.kt:62`). Schema in maiuscolo (`normalize` lo porta in minuscolo, `ServerUrl.kt:24`), credenziali nell'URL (`http://10.0.0.1@nome` → l'host controllato è `nome`, e `normalize` toglie la parte prima di `@`), nomi che il DNS risolve in IP privati (qualsiasi nome è rifiutato: si guarda solo il testo, mai il DNS), IPv6, interi, esadecimali, punto finale: tutti rifiutati. |
+| I4 | **Sistemato** | `InstallResultReceiver.kt:19-24` non apre più finestre; `UpdateManager.kt:278-288` stato `NeedsConfirmation` e notifica se l'app è dietro; conferma aperta dall'activity (`MainActivity.kt:89-94,155`; `UpdateManager.kt:126-138`). `PendingIntent` della notifica esplicito verso `MainActivity`, `IMMUTABLE`, con il gettone (`Notifications.kt:54-59,140-145`); l'activity lancia solo l'intent salvato che ha dato PackageInstaller, mai un intent arrivato da fuori: nessun reindirizzamento possibile. «Più tardi» abbandona la sessione (`UpdateManager.kt:109-120`). |
+| I5 | **Sistemato** | `Poller.kt:109-113,131-136,145-158`: riga mancante, nome o proprietario diverso, `device_unknown` → ricerca per chiave pubblica (il server la restituisce in `GET /v1/vpn/devices`); rinominato → nome nuovo; tolto → scheda con «Registra di nuovo» (`HomeScreen.kt:199-205`, `Accounts.kt:221-234`). `device_unknown` negli invii con un messaggio chiaro (`PlanciaModel.kt:127`). |
+| I6 | **Sistemato** | `TunnelManager.kt:211-227`: `reapply` controlla `getState` dopo un errore, stato «problema», notifica e nuovi tentativi (`TunnelManager.kt:235-244`); usato per rete, endpoint e uscita (`TunnelManager.kt:175,308,326,351`); controllo anche nel giro (`TunnelManager.kt:282-284`). |
+| I7 | **Sistemato** | `TunnelManager.kt:279-291`: `getStatistics` sotto `mutex.tryLock`; nessun'altra chiamata alla libreria fuori dal mutex. |
+| I8 | **Sistemato** | `Dialogs.kt:137` chiave `device|address`; PC senza proprietario esclusi (`PlanciaModel.kt:48-49`, `HomeScreen.kt:302`). |
+
+### Problemi nuovi
+
+#### N1 (importante). `http://` verso un IP privato parte anche con la VPN spenta: token e segreto di accesso in chiaro su reti altrui
+
+- **Dove:** `ServerUrl.kt:42-53` (la regola guarda solo l'indirizzo); `AccountSession.kt:37-48` e `:53-76` (ogni
+  chiamata usa l'URL salvato, senza guardare il tunnel); `Accounts.kt:161-176` (se il pubblico non risponde si salva
+  per sempre l'interno `http://10.66.0.1:8787`); `ServerUrl.kt:18` (un IP scritto senza schema diventa `http://`).
+- **Cosa:** un indirizzo privato non vuol dire «rete di casa»: il Wi-Fi di un bar o di un albergo usa gli stessi
+  intervalli (spesso proprio 192.168.1.0/24). Se l'URL salvato è `http://…` (l'utente ha scritto l'IP del NAS di casa,
+  oppure l'importazione con la VPN accesa ha ripiegato sull'indirizzo interno perché il pubblico non rispondeva, caso
+  comune in casa senza «hairpin NAT»), con la VPN spenta e l'app aperta il giro dei 30 s manda il token in chiaro a
+  chiunque risponda a quell'indirizzo sulla rete del momento (o al gestore dell'hotspot, per `10.66.0.1`). Chi risponde
+  `401` ottiene subito anche il segreto di accesso, perché `AccountSession.call` rifà l'accesso da solo: con quel
+  segreto si entra nell'account, si registra un dispositivo e si entra nella rete di casa.
+- **Correzione:** le chiamate `http://` solo con la VPN accesa (stato `Up`) e con l'indirizzo dentro le reti del
+  tunnel; altrimenti niente richiesta ed errore chiaro («Il server «http://…» si usa solo con la VPN accesa: accendila
+  o usa l'indirizzo «https://»»). Meglio ancora: salvare sempre l'URL pubblico `https` come principale e usare
+  l'interno solo come ripiego per singola chiamata quando il tunnel è su. In ogni caso niente nuovo accesso automatico
+  (che manda il segreto) verso un `http://` fuori dal tunnel.
+
+#### N2 (minore). Zeri iniziali negli IPv4: `http://010.0.0.1` passa il controllo come 10.0.0.1
+
+- **Dove:** `ServerUrl.kt:91-103` (`parseIpv4` accetta «010»).
+- **Cosa:** OkHttp 4 non riscrive l'host e lo passa al risolutore di Android, che con ogni probabilità lo legge alla
+  maniera di `inet_aton` (ottale: 010 = 8), cioè 8.0.0.1, un indirizzo pubblico. Stesso discorso per `172.016.x.x`
+  (= 172.14, pubblico). Non dà più di quanto un file malevolo non possa già fare con un suo `https://`, ma è un modo
+  di aggirare la regola.
+- **Correzione:** in `parseIpv4` rifiutare le parti con zero iniziale (`p.length > 1 && p[0] == '0'`).
+
+#### N3 (minore). `checkPhone` può rimettere il profilo vecchio dopo un cambio di account
+
+- **Dove:** `Poller.kt:136,145-156`.
+- **Cosa:** `profile` è letto all'inizio del giro; se intanto l'utente conferma un'importazione o cambia account e la
+  nuova registrazione ha un nome diverso (per esempio «Pixel 8 2»), `store.profile = profile.copy(deviceName = …)`
+  scrive il profilo **vecchio** (indirizzo, chiave del server, endpoint) accanto alla chiave privata nuova: la VPN non si
+  collega finché non si rifà l'importazione. Finestra stretta (la durata delle chiamate del giro).
+- **Correzione:** dentro `checkPhone` rileggere `store.profile` e aggiornare il nome solo se è ancora lo stesso profilo
+  (stesso indirizzo), altrimenti lasciar perdere.
+
+#### N4 (minore). Un secondo file in arrivo sostituisce quello in conferma
+
+- **Dove:** `AppViewModel.kt:163-168`, `ImportConfirm.kt:39-40`.
+- **Cosa:** se arriva un altro VIEW mentre la finestra è aperta, `pendingImport` cambia sotto il dito dell'utente (e
+  la casella «Togli prima il telefono…» torna vera). Serve un'app che riesca ad aprire un'activity mentre la nostra è
+  davanti (Android 10+ lo limita molto), quindi rischio basso.
+- **Correzione:** con una conferma già aperta, ignorare il file nuovo (o chiedere prima di sostituirla).
+
+### Minori della prima revisione
+
+M5 e M16 sono sistemati solo in parte (niente `WorkManager` con vincolo di rete; niente `Expect: 100-continue`), come
+detto nel rapporto: **non bloccano la pubblicazione**. Gli altri minori risultano sistemati come descritto; nessuno
+blocca.

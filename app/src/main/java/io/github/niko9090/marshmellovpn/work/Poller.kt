@@ -143,19 +143,26 @@ class Poller(
      * rinominato da un PC → si prende il nome nuovo; non c'è più → scheda «Registra di nuovo».
      */
     private fun checkPhone(profile: VpnProfile) {
-        val key = store.privateKey()?.let { WireGuardKeys.publicKeyFromPrivate(it) } ?: return
+        val key = currentKey() ?: return
         val devices = session.call { c, t -> c.listDevices(t) }
+        // Durante la chiamata l'utente può aver confermato un'importazione o cambiato account: si rilegge il profilo e si
+        // tocca solo se è ancora lo stesso telefono (stesso indirizzo e stessa chiave), altrimenti si lascia perdere.
+        val current = store.profile ?: return
+        if (current.address != profile.address || current.manual || currentKey() != key) return
         val me = devices.firstOrNull { it.publicKey == key }
         if (me == null) {
             _phoneRemoved.value = true
             return
         }
         _phoneRemoved.value = false
-        if (me.name != profile.deviceName) {
-            store.profile = profile.copy(deviceName = me.name)
+        if (me.name != current.deviceName) {
+            store.profile = current.copy(deviceName = me.name)
             _notices.tryEmit("Un PC ha rinominato il telefono: ora si chiama «${me.name}».")
         }
     }
+
+    private fun currentKey(): String? =
+        store.privateKey()?.let { runCatching { WireGuardKeys.publicKeyFromPrivate(it) }.getOrNull() }
 
     /** Dopo «Registra di nuovo» o un cambio di account. */
     fun phoneRegistered() {

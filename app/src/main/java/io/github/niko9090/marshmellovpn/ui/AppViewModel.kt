@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
 /** Valori per riempire il modulo del primo avvio (da un file di configurazione). */
 data class SetupPrefill(val serverUrl: String = "", val registrationCode: String = "", val username: String = "", val message: String = "")
 
+/** Il messaggio nella conferma quando, con la finestra aperta, arriva un altro file. */
+private const val SECOND_FILE = "È arrivato un altro file di configurazione e l'ho ignorato: prima conferma o annulla questo."
+
 /**
  * Un file di configurazione letto ma non ancora applicato: si applica solo dopo il tocco su «Sostituisci»/«Applica»
  * (C1 della revisione). [external]: arrivato da un'altra app; [message]: esito dell'ultimo tentativo.
@@ -161,8 +164,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Legge un file di configurazione e chiede conferma: niente si applica in silenzio. */
     fun previewImport(text: String, external: Boolean) = work("Leggo il file di configurazione…") {
+        // Con una conferma già aperta il file nuovo si ignora (N4): quello sotto il dito dell'utente non cambia mai.
+        if (secondFileIgnored()) return@work
         try {
             val summary = io { graph.accounts.preview(text) }
+            if (secondFileIgnored()) return@work
             val account = if (hasAccount) "«${store.username}» su ${store.serverUrl}" else null
             val address = store.profile?.takeIf { setupDone }?.shortAddress?.ifEmpty { null }
             pendingImport = PendingImport(text, summary, external, phoneName, account, address, graph.tunnel.isUp)
@@ -170,6 +176,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val message = explain("File di configurazione non valido", e)
             if (setupDone && !changingAccount) say(message) else setupError = message
         }
+    }
+
+    /** Se c'è già una conferma aperta lo dice nella sua finestra e restituisce vero (il file nuovo non si guarda). */
+    private fun secondFileIgnored(): Boolean {
+        val open = pendingImport ?: return false
+        pendingImport = open.copy(message = SECOND_FILE)
+        return true
     }
 
     fun cancelImport() {

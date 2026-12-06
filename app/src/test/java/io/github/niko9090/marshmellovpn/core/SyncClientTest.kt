@@ -29,11 +29,14 @@ class SyncClientTest {
         server = MockWebServer()
         server.start()
         client = SyncClient(server.url("/").toString())
+        // MockWebServer parla «http://» su localhost: qui si fa come se fosse dentro il tunnel.
+        SyncClient.cleartextRoute = { CleartextRoute.Tunnel }
     }
 
     @After
     fun tearDown() {
         server.shutdown()
+        SyncClient.cleartextRoute = { CleartextRoute.Blocked }
     }
 
     private fun json(code: Int, body: String) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
