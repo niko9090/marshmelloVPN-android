@@ -59,7 +59,7 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
         /**
          * L'indirizzo interno del server (per esempio `http://10.66.0.1:8787`) si può usare adesso? Un «http://» solo con
-         * la VPN accesa e l'indirizzo dentro le reti del tunnel; mai per la sola rete locale.
+         * la VPN accesa e l'indirizzo dentro le reti del tunnel.
          */
         fun insideUsable(url: String): Boolean {
             val u = runCatching { ServerUrl.normalize(url).toHttpUrl() }.getOrNull() ?: return false
@@ -255,8 +255,8 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
     /** Esegue la chiamata e traduce rete e codici HTTP nelle eccezioni del contratto. La risposta va chiusa. */
     private fun send(client: OkHttpClient, request: Request): Response {
-        // «http://» solo dentro il tunnel o nella rete di casa: altrimenti la richiesta (col token) non parte.
-        if (!request.url.isHttps && cleartextRoute(request.url.host) == CleartextRoute.Blocked) throw CleartextBlockedException(baseUrl)
+        // «http://» solo dentro il tunnel: altrimenti la richiesta (col token o col segreto di accesso) non parte.
+        if (!request.url.isHttps && cleartextRoute(request.url.host) != CleartextRoute.Tunnel) throw CleartextBlockedException(baseUrl)
         val response = try {
             client.newCall(request).execute()
         } catch (e: InterruptedIOException) {

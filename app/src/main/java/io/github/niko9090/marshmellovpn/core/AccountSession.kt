@@ -101,15 +101,9 @@ class AccountSession(
             throw SignInRequiredException(why)
         }
         val client = via ?: client()
-        // Il nuovo accesso manda il segreto di accesso: con un «http://» solo dentro il tunnel, mai da solo sulla rete locale.
-        when (client.route()) {
-            CleartextRoute.Tunnel -> Unit
-            CleartextRoute.Blocked -> throw CleartextBlockedException(client.baseUrl)
-            CleartextRoute.Lan -> {
-                onSignInRequired(MANUAL_ON_LAN)
-                throw SignInRequiredException(MANUAL_ON_LAN)
-            }
-        }
+        // Il nuovo accesso manda il segreto di accesso: con un «http://» solo dentro il tunnel. Fuori non parte niente e
+        // non si chiede neanche la password (partirebbe in chiaro anche quella).
+        if (client.route() != CleartextRoute.Tunnel) throw CleartextBlockedException(client.baseUrl)
         val token = try {
             client.login(vault.username, authSecret(vault.username, password), deviceLabel())
         } catch (e: SyncServerException) {
@@ -141,8 +135,6 @@ class AccountSession(
         /** Per quanto si continua a usare l'indirizzo interno dopo che il principale non ha risposto. */
         const val PREFER_INSIDE_MS = 5 * 60_000L
         const val PASSWORD_CHANGED = "La password dell'account è cambiata: accedi con quella nuova."
-        const val MANUAL_ON_LAN = "L'accesso al server è scaduto. Con un indirizzo «http://» fuori dalla VPN il nuovo " +
-            "accesso non si fa da solo (la password viaggerebbe senza cifratura): rifai l'accesso qui, oppure usa l'indirizzo «https://»."
     }
 
     /** Dimentica il segreto in memoria (cambio account, uscita). */

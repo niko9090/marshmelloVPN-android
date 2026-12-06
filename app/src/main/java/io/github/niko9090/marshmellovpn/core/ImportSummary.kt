@@ -44,10 +44,12 @@ data class ImportSummary(
                 ImportKind.FormOnly -> ""
             }
             if (kind == ImportKind.VpnOnly && VpnExit.hasAllTraffic(networks)) warnings.add(ALL_TRAFFIC_WARNING)
-            for (url in file.serverCandidates()) {
-                val normalized = runCatching { ServerUrl.normalize(url) }.getOrNull() ?: continue
-                ServerUrl.cleartextProblem(normalized)?.let { warnings.add(it) }
+            val candidates = file.serverCandidates().mapNotNull { runCatching { ServerUrl.normalize(it) }.getOrNull() }
+            // Per entrare serve l'indirizzo «https://»: quello «http://» funziona solo dentro la VPN (N1-bis).
+            if (kind != ImportKind.VpnOnly && candidates.isNotEmpty() && candidates.none { it.startsWith("https://") }) {
+                warnings.add(ServerUrl.HTTPS_NEEDED)
             }
+            for (normalized in candidates) ServerUrl.cleartextProblem(normalized)?.let { warnings.add(it) }
             return ImportSummary(
                 kind = kind,
                 server = file.serverUrl,

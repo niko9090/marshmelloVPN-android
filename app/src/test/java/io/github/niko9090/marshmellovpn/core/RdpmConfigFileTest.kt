@@ -39,7 +39,12 @@ class RdpmConfigFileTest {
         assertEquals("9.9.9.9", vpn.dns)
         assertEquals(listOf(ImportSummary.ALL_TRAFFIC_WARNING), vpn.warnings)
         val http = ImportSummary.of(RdpmConfigFile.parse("""{"server":{"url":"http://vpn.example.com:8080","codiceRegistrazione":"x"}}"""))
-        assertTrue(http.warnings.single().startsWith("Per sicurezza"))
+        assertEquals(ServerUrl.HTTPS_NEEDED, http.warnings.first())
+        assertTrue(http.warnings.last().startsWith("Per sicurezza"))
+        // Senza un indirizzo «https://» non si entra (N1-bis): lo dice già la conferma.
+        val lan = ImportSummary.of(RdpmConfigFile.parse("""{"server":{"url":"http://192.168.1.10:8787","codiceRegistrazione":"x"}}"""))
+        assertEquals(listOf(ServerUrl.HTTPS_NEEDED), lan.warnings)
+        assertTrue(code.warnings.isEmpty())
     }
 
     @Test

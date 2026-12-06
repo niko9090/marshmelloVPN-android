@@ -29,14 +29,13 @@ Hai tre strade:
   contiene solo server e codice, il modulo si riempie da solo. Va bene anche un normale profilo WireGuard `.conf` (solo
   VPN, senza plancia e senza file).
 
-L'indirizzo del server va scritto con `https://`. `http://` (senza cifratura) si accetta solo verso gli indirizzi IP
-della rete di casa o della VPN (10.x.x.x, 172.16–31.x.x, 192.168.x.x), e anche così l'app lo usa solo quando la
-richiesta non può finire a qualcun altro: con la VPN accesa, se l'indirizzo passa dal tunnel, oppure (per l'IP del
-server di casa scritto a mano) quando il telefono è sul Wi-Fi della stessa rete. Altrove la richiesta non parte e
-l'app dice «Server raggiungibile solo con la VPN accesa». Dal file di configurazione si salva sempre l'indirizzo
-pubblico `https://`; quello interno (per esempio `http://10.66.0.1:8787`) serve solo di ripiego, con la VPN accesa,
-quando il pubblico non risponde (succede da casa con i router senza «hairpin NAT»). Con un indirizzo `http://` fuori
-dalla VPN l'accesso scaduto non si rifà da solo: l'app chiede la password.
+Per accedere o registrarsi serve l'indirizzo del server con `https://`; con `http://` l'app risponde «Usa l'indirizzo
+https del server: quello http funziona solo con la VPN accesa.». `http://` (senza cifratura) si usa solo dentro la VPN
+accesa, verso un IP della rete della VPN o di casa che passa dal tunnel: è l'indirizzo interno del server dal file di
+configurazione (per esempio `http://10.66.0.1:8787`), che serve di ripiego quando quello pubblico non risponde
+(succede da casa con i router senza «hairpin NAT»). Fuori dal tunnel una richiesta `http://` non parte mai, neanche
+sul Wi-Fi di casa (l'app non può sapere se è davvero casa), e l'app dice «Server raggiungibile solo con la VPN
+accesa».
 
 Il nome del telefono nella rete viene dal modello (per esempio «Pixel 8») e si può cambiare. Se nel tuo account c'è
 già un dispositivo con lo stesso nome (per esempio un altro telefono uguale in famiglia), marshmelloVPN non lo

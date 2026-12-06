@@ -52,6 +52,16 @@ object ServerUrl {
             "(10.x.x.x, 172.16–31.x.x, 192.168.x.x). Per «$host» scrivi l'indirizzo con «https://»."
     }
 
+    /** Accesso, registrazione e nuovo accesso vogliono l'indirizzo pubblico «https://» (N1-bis). */
+    const val HTTPS_NEEDED = "Usa l'indirizzo https del server: quello http funziona solo con la VPN accesa."
+
+    /** Normalizza e pretende «https://». @throws IllegalArgumentException con [HTTPS_NEEDED]. */
+    fun requireHttps(url: String?): String {
+        val normalized = normalize(url)
+        if (!normalized.startsWith("https://")) throw IllegalArgumentException(HTTPS_NEEDED)
+        return normalized
+    }
+
     /** Normalizza e controlla la regola del traffico in chiaro. @throws IllegalArgumentException con il motivo. */
     fun requireAllowed(url: String?): String {
         val normalized = normalize(url)

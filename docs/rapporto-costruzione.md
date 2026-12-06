@@ -425,3 +425,29 @@ Il codice dipende da GoBackend e da Android, quindi non c'è una prova JVM. Veri
 dell'uscita di fila, tutti con la VPN collegata, il testo giusto e il server raggiungibile. Il rimedio del tunnel
 chiuso in ritardo non è servito in quei 5 giri. Dopo la correzione: `gradlew test assembleDebug lintDebug` riuscito,
 99 prove su 99, lint 0 errori; APK di debug 15 722 839 byte.
+
+### Dopo il terzo controllo (N1-bis, N5)
+
+Il terzo controllo è in fondo a `docs/revisione.md`. La decisione del coordinatore: `http://` solo attraverso il tunnel.
+- **N1-bis (importante) — Sistemato.** La strada «Lan» non c'è più: `CleartextRoute` ha solo `Tunnel` e `Blocked`.
+  `CleartextPolicy.route(host, tunnelUp, tunnelNetworks)` dà `Tunnel` solo con la VPN su e l'indirizzo privato dentro
+  le reti del profilo applicato. La rete Wi-Fi del telefono non conta più.
+  - `SyncClient.send` lascia partire un `http://` solo con `Tunnel`. Fuori dal tunnel non escono token né segreto di
+    accesso, e non si fa nessun accesso, automatico o a mano.
+  - Il nuovo accesso automatico fuori dal tunnel non chiede più la password: dà «Server raggiungibile solo con la VPN
+    accesa…». `MANUAL_ON_LAN` è tolto.
+  - Accesso, registrazione e nuovo accesso a mano vogliono l'indirizzo `https://` (`ServerUrl.requireHttps`). Con
+    `http://`, o con un IP scritto senza schema: «Usa l'indirizzo https del server: quello http funziona solo con la
+    VPN accesa.».
+  - L'indirizzo interno resta come ripiego, solo dentro il tunnel. Dal file si prende come principale l'indirizzo
+    `https://`; se il file ne ha solo uno `http://`, la conferma lo dice già prima di applicare (stesso avviso).
+- **N5 — Sistemato.** `TunnelManager.tunnelNetworks()` è vuoto mentre il tunnel si riconfigura (`reconfiguring`) o si
+  rimette su dopo la chiusura in ritardo del servizio VPN (`recovering`). In quei momenti un `http://` non parte.
+- Prove (scritte prima del codice e viste fallire alla compilazione):
+  - `CleartextPolicyTest` riscritto: nessuna rete con il tunnel in riconfigurazione; l'indirizzo di casa passa solo dal
+    tunnel; `requireHttps` con il testo esatto;
+  - `CleartextSessionTest`: fuori dal tunnel nessun `/v1/login`, nessun token e nessuna richiesta della password;
+    l'interno non si usa con la VPN spenta;
+  - `RdpmConfigFileTest`: avviso nella conferma per un file senza `https://`.
+- Risultati: `gradlew test assembleDebug lintDebug` riuscito, **99 su 99** prove (Debug e Release), lint 0 errori (9
+  `GradleDependency`, 1 informazione). APK di debug di 15 708 185 byte. README e CHANGELOG aggiornati.

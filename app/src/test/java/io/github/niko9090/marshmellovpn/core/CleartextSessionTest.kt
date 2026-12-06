@@ -12,7 +12,7 @@ import org.junit.Before
 import org.junit.Test
 import java.net.ServerSocket
 
-/** Le richieste «http://» fermate prima di partire, il ripiego sull'indirizzo interno e niente nuovo accesso in chiaro (N1). */
+/** Le richieste «http://» fermate prima di partire, il ripiego sull'indirizzo interno e niente accesso in chiaro (N1, N1-bis). */
 class CleartextSessionTest {
     private lateinit var server: MockWebServer
 
@@ -61,21 +61,24 @@ class CleartextSessionTest {
     }
 
     @Test
-    fun `fuori dal tunnel niente nuovo accesso automatico, neanche sulla rete di casa`() {
-        SyncClient.cleartextRoute = { CleartextRoute.Lan }
-        var reason: String? = null
-        val vault = Vault(server.url("/").toString())
-        server.enqueue(MockResponse().setResponseCode(401))
+    fun `fuori dal tunnel nessun accesso e nessun token, e non si chiede la password`() {
+        SyncClient.cleartextRoute = { CleartextRoute.Blocked }
+        var asked = false
+        val vault = Vault(server.url("/").toString(), tok = null)
         try {
-            session(vault) { reason = it }.call { c, t -> c.overview(t) }
+            session(vault) { asked = true }.renew(null)
             fail()
-        } catch (e: SignInRequiredException) {
-            assertEquals(AccountSession.MANUAL_ON_LAN, e.message)
-            assertEquals(AccountSession.MANUAL_ON_LAN, reason)
+        } catch (e: CleartextBlockedException) {
+            assertTrue(e.nothingSent())
         }
-        // Solo la chiamata col token: nessun /v1/login con il segreto di accesso.
-        assertEquals(1, server.requestCount)
-        assertEquals("/v1/vpn/overview", server.takeRequest().path)
+        try {
+            session(Vault(server.url("/").toString())) { asked = true }.call { c, t -> c.overview(t) }
+            fail()
+        } catch (_: CleartextBlockedException) {
+        }
+        // Né /v1/login con il segreto di accesso né chiamate col token; e nessuna richiesta della password (che partirebbe in chiaro).
+        assertEquals(0, server.requestCount)
+        assertFalse(asked)
     }
 
     @Test
@@ -98,13 +101,13 @@ class CleartextSessionTest {
         assertEquals(0, session(vault).call { c, t -> c.overview(t) }.size)
         assertEquals(1, server.requestCount)
 
-        // VPN spenta (solo rete locale): l'interno non si usa mai.
-        SyncClient.cleartextRoute = { CleartextRoute.Lan }
+        // VPN spenta: il principale «http://» non parte e l'interno non si usa.
+        SyncClient.cleartextRoute = { CleartextRoute.Blocked }
         try {
             session(vault).call { c, t -> c.overview(t) }
             fail()
         } catch (e: SyncUnreachableException) {
-            assertFalse(e is CleartextBlockedException)
+            assertTrue(e is CleartextBlockedException)
         }
         assertEquals(1, server.requestCount)
         assertNull(session(vault).insideClient())
@@ -137,7 +140,7 @@ class CleartextSessionTest {
         assertNull(session(Vault(server.url("/").toString())).insideClient())
         assertTrue(SyncClient.insideUsable("https://vpn.example.com"))
         assertTrue(SyncClient.insideUsable("http://10.66.0.1:8787"))
-        SyncClient.cleartextRoute = { CleartextRoute.Lan }
+        SyncClient.cleartextRoute = { CleartextRoute.Blocked }
         assertFalse(SyncClient.insideUsable("http://10.66.0.1:8787"))
         assertTrue(SyncClient.insideUsable("https://vpn.example.com"))
     }

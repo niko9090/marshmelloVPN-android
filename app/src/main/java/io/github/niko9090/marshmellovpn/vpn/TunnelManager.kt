@@ -111,11 +111,12 @@ class TunnelManager(private val context: Context, private val store: Store, priv
 
     /**
      * Le reti che adesso passano dal tunnel (AllowedIPs del profilo applicato, con l'uscita da casa anche 0.0.0.0/0);
-     * vuoto se la VPN non è su. Servono a decidere quando si può usare un server «http://».
+     * vuoto se la VPN non è su. Servono a decidere quando si può usare un server «http://». Vuoto anche mentre il tunnel
+     * si riconfigura o si rimette su (N5): per un attimo è giù e una richiesta uscirebbe dalla rete del momento.
      */
     fun tunnelNetworks(): List<String> {
         val b = base ?: return emptyList()
-        if (!isUp) return emptyList()
+        if (!isUp || reconfiguring || recovering) return emptyList()
         return WireGuardConfig.splitList(TunnelPlan.build(b, useLan, exitApplied).allowedIPs)
     }
 

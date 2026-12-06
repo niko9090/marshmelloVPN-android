@@ -7,53 +7,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** Quando un server «http://» si può usare (N1 della seconda revisione) e gli IPv4 senza zeri iniziali (N2). */
+/**
+ * Quando un server «http://» si può usare: solo dentro il tunnel (N1 e N1-bis delle revisioni), accesso solo con
+ * «https://», IPv4 senza zeri iniziali (N2).
+ */
 class CleartextPolicyTest {
     private val vpnNet = listOf("10.66.0.0/24")
-    private val phoneVpn = "10.66.0.2/32"
 
-    private fun route(host: String, up: Boolean, nets: List<String> = vpnNet, vpn: String = phoneVpn, local: List<String> = emptyList()) =
-        CleartextPolicy.route(host, up, if (up) nets else emptyList(), vpn, local)
+    private fun route(host: String, up: Boolean, nets: List<String> = vpnNet) =
+        CleartextPolicy.route(host, up, if (up) nets else emptyList())
 
     @Test
     fun `indirizzo interno - solo con la VPN accesa`() {
         assertEquals(CleartextRoute.Tunnel, route("10.66.0.1", up = true))
         assertEquals(CleartextRoute.Blocked, route("10.66.0.1", up = false))
+        // VPN accesa ma con reti che non comprendono l'indirizzo: non passa dal tunnel.
+        assertEquals(CleartextRoute.Blocked, route("10.66.0.1", up = true, nets = listOf("192.168.1.0/24")))
+        // Tunnel che si sta riconfigurando (N5): nessuna rete, quindi niente «http://».
+        assertEquals(CleartextRoute.Blocked, CleartextPolicy.route("10.66.0.1", true, emptyList()))
     }
 
     @Test
-    fun `indirizzo interno - un Wi-Fi altrui con la stessa rete non vale`() {
-        // Bar o albergo che usa proprio 10.66.0.0/24: con la VPN spenta niente richiesta, il token resta a casa.
-        assertEquals(CleartextRoute.Blocked, route("10.66.0.1", up = false, local = listOf("10.66.0.57/24")))
-        // VPN accesa ma con reti che non comprendono l'indirizzo: non passa dal tunnel e la rete della VPN non è «casa».
-        assertEquals(CleartextRoute.Blocked, route("10.66.0.1", up = true, nets = listOf("192.168.1.0/24"), local = listOf("10.66.0.57/24")))
-    }
-
-    @Test
-    fun `indirizzo di casa scritto a mano - stessa rete Wi-Fi o VPN accesa`() {
+    fun `indirizzo di casa - solo se passa dal tunnel, mai per la sola rete Wi-Fi`() {
         val home = "192.168.1.10"
-        assertEquals(CleartextRoute.Lan, route(home, up = false, local = listOf("192.168.1.23/24")))
-        assertEquals(CleartextRoute.Lan, route(home, up = false, local = listOf("192.168.1.23")))
-        assertEquals(CleartextRoute.Blocked, route(home, up = false, local = listOf("192.168.2.23/24")))
+        // La /24 del Wi-Fi non dice «casa» (N1-bis): con la VPN spenta niente richiesta, qualunque sia la rete.
         assertEquals(CleartextRoute.Blocked, route(home, up = false))
-        // Con la VPN accesa vale se la rete di casa passa dal tunnel (AllowedIPs o uscita da casa)…
+        assertEquals(CleartextRoute.Blocked, route(home, up = true))
         assertEquals(CleartextRoute.Tunnel, route(home, up = true, nets = listOf("10.66.0.0/24", "192.168.1.0/24")))
         assertEquals(CleartextRoute.Tunnel, route(home, up = true, nets = listOf("10.66.0.0/24", "0.0.0.0/0")))
-        // …altrimenti solo dalla stessa rete locale.
-        assertEquals(CleartextRoute.Blocked, route(home, up = true))
-        assertEquals(CleartextRoute.Lan, route(home, up = true, local = listOf("192.168.1.23/24")))
-        // Senza profilo VPN (primo avvio) conta solo la rete locale.
-        assertEquals(CleartextRoute.Lan, route(home, up = false, vpn = "", local = listOf("192.168.1.23/24")))
     }
 
     @Test
     fun `mai verso nomi e IP pubblici, neanche dentro il tunnel`() {
         val all = listOf("0.0.0.0/0")
-        assertEquals(CleartextRoute.Blocked, route("8.8.8.8", up = true, nets = all, local = listOf("8.8.8.1/24")))
+        assertEquals(CleartextRoute.Blocked, route("8.8.8.8", up = true, nets = all))
         assertEquals(CleartextRoute.Blocked, route("nas", up = true, nets = all))
         assertEquals(CleartextRoute.Blocked, route("vpn.example.com", up = true, nets = all))
         assertEquals(CleartextRoute.Blocked, route("010.66.0.1", up = true, nets = all))
         assertEquals(CleartextRoute.Blocked, route("", up = true, nets = all))
+    }
+
+    @Test
+    fun `accesso e registrazione solo con https`() {
+        assertTrue(ServerUrl.requireHttps("https://vpn.example.com:8443").startsWith("https://vpn.example.com:8443"))
+        assertTrue(ServerUrl.requireHttps("vpn.example.com").startsWith("https://vpn.example.com"))
+        for (url in listOf("http://192.168.1.10:8787", "192.168.1.10:8787", "http://10.66.0.1:8787", "http://vpn.example.com", "nas:8787")) {
+            try {
+                ServerUrl.requireHttps(url)
+                fail(url)
+            } catch (e: IllegalArgumentException) {
+                assertEquals(url, ServerUrl.HTTPS_NEEDED, e.message)
+            }
+        }
+        assertEquals("Usa l'indirizzo https del server: quello http funziona solo con la VPN accesa.", ServerUrl.HTTPS_NEEDED)
     }
 
     @Test

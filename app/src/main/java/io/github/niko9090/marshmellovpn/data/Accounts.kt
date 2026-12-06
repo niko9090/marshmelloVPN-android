@@ -60,7 +60,8 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         require(DeviceNames.isValid(name)) { "Nome del telefono non valido: lettere senza accenti, numeri, spazi, - _ . (al massimo 64)." }
         require(req.username.isNotBlank()) { "Scrivi il nome utente." }
         require(req.password.isNotEmpty()) { "Scrivi la password." }
-        val url = ServerUrl.requireAllowed(req.serverUrl)
+        // Si entra solo con l'indirizzo «https://»: password e segreto di accesso non viaggiano mai in chiaro (N1-bis).
+        val url = ServerUrl.requireHttps(req.serverUrl)
         // L'indirizzo interno arriva dal file (anche passando dal modulo riempito dal file, se il server è lo stesso).
         val insideText = req.serverUrlInside.ifBlank {
             if (store.setupServerHint.isNotBlank() && sameServer(store.setupServerHint, url)) store.setupInsideHint else ""
@@ -124,7 +125,7 @@ class Accounts(private val store: Store, private val session: AccountSession) {
     /** Di nuovo l'accesso con una password nuova (il server ha rifiutato quella salvata). Il profilo VPN resta. */
     fun signInAgain(password: String) {
         require(password.isNotEmpty()) { "Scrivi la password." }
-        val url = ServerUrl.requireAllowed(store.serverUrl)
+        val url = ServerUrl.requireHttps(store.serverUrl)
         val user = store.username
         val name = store.profile?.deviceName ?: "Telefono"
         val inside = store.serverUrlInside
@@ -188,7 +189,8 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         // L'interno resta solo come ripiego con la VPN accesa.
         val allowed = file.serverCandidates().filter { runCatching { ServerUrl.requireAllowed(it) }.isSuccess }
         if (allowed.isEmpty()) file.serverCandidates().firstOrNull()?.let { ServerUrl.requireAllowed(it) }
-        val server = allowed.firstOrNull() ?: throw IllegalArgumentException("Nel file manca l'indirizzo del server.")
+        val server = allowed.firstOrNull { ServerUrl.normalize(it).startsWith("https://") } ?: allowed.firstOrNull()
+            ?: throw IllegalArgumentException("Nel file manca l'indirizzo del server.")
         val inside = file.serverUrlInside.takeIf { it.isNotEmpty() && it in allowed && it != server } ?: ""
         if (file.hasAccount) {
             // Con un account già presente è un cambio di account: il telefono si toglie anche dal vecchio.

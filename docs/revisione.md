@@ -524,3 +524,62 @@ revisione sono sistemati; la correzione di I3 apre però un problema nuovo (N1).
 M5 e M16 sono sistemati solo in parte (niente `WorkManager` con vincolo di rete; niente `Expect: 100-continue`), come
 detto nel rapporto: **non bloccano la pubblicazione**. Gli altri minori risultano sistemati come descritto; nessuno
 blocca.
+
+---
+
+## Terzo controllo
+
+Data: 6 dicembre 2026. Controllo mirato, in sola lettura e senza compilare, del commit `cfb1c72` (sopra `84e0686`)
+contro N1–N4 del «Secondo controllo» e le note «Dopo il secondo controllo (N1–N4)» di `docs/rapporto-costruzione.md`.
+Le righe qui sotto sono quelle di `cfb1c72`.
+
+**Esito: da sistemare prima di pubblicare.** N2, N3 e N4 sono sistemati. N1 è sistemato per il tunnel, per i nomi e
+gli IP pubblici e per l'indirizzo interno; resta aperta la strada «Lan» (N1-bis).
+
+### N1–N4
+
+| Voce | Esito | Prove |
+|---|---|---|
+| N1 | **In parte** (vedi N1-bis) | Ogni richiesta al server passa da `SyncClient.send`, che ferma un `http://` con strada `Blocked` prima di aprire la connessione (`SyncClient.kt:259`); nessun'altra chiamata HTTP porta token o segreti (l'unico altro client è quello degli aggiornamenti, solo GitHub `https`, senza credenziali). `followRedirects(false)` (`SyncClient.kt:74`). Strada predefinita `Blocked` finché `AppGraph.start` non la collega al tunnel (`MarshmelloApp.kt:68`). L'indirizzo interno si usa solo con strada `Tunnel` (`SyncClient.kt:64-67`, `AccountSession.kt:50-56`) e solo se la richiesta al principale non è partita; come principale si salva sempre il primo indirizzo permesso del file (`Accounts.kt:189-192`). Il nuovo accesso automatico parte solo con `https://` o `Tunnel` (`AccountSession.kt:105-112`). Controllate tutte le strade: plancia, file in arrivo e in uscita, testi, registrazione del dispositivo, accesso, nuovo accesso automatico e a mano. Fuori da `Tunnel` e `Lan` nessuna manda token o segreti. |
+| N2 | **Sistemato** | `ServerUrl.kt:98-99`: niente zeri iniziali; `010.0.0.1` e `172.016.0.1` non passano più. |
+| N3 | **Sistemato** | `Poller.kt:150-151,159`: dopo la chiamata rilegge profilo e chiave, tocca solo lo stesso telefono e scrive sul profilo riletto. |
+| N4 | **Sistemato** | `AppViewModel.kt:168,171,182-185`: con una conferma aperta il file nuovo si ignora (prima e dopo la lettura) e la finestra lo dice. Testo, nome e casella non cambiano. |
+
+C2 regge ancora: un solo riferimento, nessuno stash, 161 oggetti raggiungibili = 161 totali. La stessa ricerca su tutti
+gli oggetti (nome utente, frammenti di percorso di Windows, marca del NAS e domini, cartelle e progetti privati,
+servizi DNS dinamici, dominio del prodotto desktop) dà **0 risultati**. Autori e committer con indirizzi
+`users.noreply.github.com`.
+
+### Problemi nuovi o rimasti
+
+#### N1-bis (importante). Con la strada «Lan» il token parte in chiaro ogni 30 s, e la password a mano anche
+
+- **Dove:** `CleartextPolicy.kt:43-45` (Wi-Fi o cavo nella stessa /24 → `Lan`); `SyncClient.kt:259` (`Lan` passa come
+  `Tunnel`); `AccountSession.kt:108-110` e `MANUAL_ON_LAN` (`:144`); `Accounts.kt:125-137` (`signInAgain` non guarda
+  la strada).
+- **Cosa:**
+  - La /24 non dice «casa». 192.168.0.0/24 e 192.168.1.0/24 sono le reti predefinite della maggior parte dei router,
+    di casa e di bar e alberghi. Con l'indirizzo di casa scritto a mano (per esempio `http://192.168.1.10:8787`) e un
+    Wi-Fi altrui con la stessa /24, il giro manda il token in chiaro a chiunque prenda quell'IP. Succede con l'app
+    aperta (plancia e file ogni 30 s) e anche con la VPN accesa, se l'indirizzo non è fra le reti del tunnel. Lo stesso
+    vale per i file e i testi inviati.
+  - Il token basta per tutto l'account, compreso `POST /v1/vpn/devices`: un dispositivo nuovo e quindi la rete di casa.
+  - Il nuovo accesso automatico è fermato, ma chi risponde `401` fa comparire «rifai l'accesso qui». La password scritta
+    dall'utente parte poi con `signInAgain` → `send` → `Lan`, cioè in chiaro verso lo stesso estraneo. Il messaggio
+    dice proprio il contrario («la password viaggerebbe senza cifratura»).
+- **Raccomandazione: chiedere il tunnel.** Nessuna richiesta con token o segreto di accesso su `Lan`: in `send`
+  trattare `Lan` come `Blocked`. La sola eccezione accettabile è il primo accesso o la registrazione scritti a mano
+  nel primo avvio (non c'è ancora niente da rubare, se non quello che l'utente scrive, e lo avvisa
+  `cleartextProblem`). Il nuovo accesso a mano con `Lan` va fermato come quello automatico, con il testo «accendi la
+  VPN oppure usa «https://»». Chi ha solo un `http://` della rete di casa usa il file di configurazione del server
+  (ha `https://` e l'interno `10.66.0.1`) o accende la VPN. Riconoscere la rete di casa in modo più sicuro (SSID o
+  BSSID) chiederebbe il permesso della posizione: sconsigliato.
+
+#### N5 (minore). Durante una riconfigurazione la strada resta «Tunnel» anche se il tunnel è giù per un attimo
+
+- **Dove:** `TunnelManager.kt:104-108` (`tunnelNetworks` guarda solo la fase `Up`); `TunnelManager.kt:194-215`
+  (`apply` con `reconfiguring = true`).
+- **Cosa:** il passaggio fra un profilo e l'altro (cambio di rete, di endpoint, di uscita) spegne e riaccende il tunnel
+  della libreria, ma la fase resta `Up`. Una richiesta `http://` in quel momento passa il controllo come `Tunnel` e,
+  senza «VPN sempre attiva con blocco», può uscire dalla rete del momento. Finestra breve.
+- **Correzione:** `tunnelNetworks()` vuoto mentre `reconfiguring` è vero.
