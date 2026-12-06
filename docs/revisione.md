@@ -1003,3 +1003,78 @@ posto, ma succedeva già e Tailscale su Android 8–10 è raro. Su Android 11 e 
 Dati personali: 383 oggetti, 5 riferimenti, nessuno stash. Le stesse parole di sempre più l'IP del NAS danno **0
 risultati**. Le prove usano solo nomi e indirizzi generici (`vpn.example.com`, `altro.example.com`, `127.0.0.1`,
 `192.168.1.10`).
+
+---
+
+## Ricontrollo 1.0.2
+
+Commit `928b266` «Correzioni dal controllo 1.0.2». Ho guardato solo questo diff, senza Gradle.
+
+**Esito: pronta da pubblicare.** Nessun critico e nessun importante. I-1.0.2-a è sistemato.
+
+### I-1.0.2-a: SISTEMATO
+
+- `ExitWatch.kt:106`: `foreignVpn(sdk, visibile) = sdk >= 30 && visibile`.
+- `TunnelManager.kt:220`: `foreignVpnNow()` usa quella funzione.
+- `TunnelManager.kt:147`: `permission = !foreignVpnNow() && prepare()`. Sotto Android 11 decide solo `prepare()`, come
+  in 1.0.1, quindi il rimedio alla chiusura tardiva torna anche su Android 8–10.
+
+Da Android 11 la nostra rete non può sembrare «di un'altra app». ConnectivityService nasconde `ownerUid` (-1) solo
+quando chi chiede non è il proprietario della rete. Per le reti VPN il proprietario lo vede sempre.
+
+### Le altre correzioni
+
+- **m1 (i collegamenti automatici non spengono Tailscale):** fatto. Il `TailscaleBridge` lo chiamano solo «Collega»
+  dell'app e il riquadro. `beforeConnect(byUser = false)` non manda niente.
+- **m2 (niente prova di casa con il server scritto come IP):** fatto. `HomeProbe.kt:43` (`healthUrl` → null) e `:62`
+  (`check` → false). `:48` riconosce IPv4 e IPv6 (`HttpUrl` toglie le parentesi quadre). Ci sono anche le prove.
+- **m3 (Tailscale riacceso quando l'app si arrende o la VPN resta giù da sola):** fatto in `lost()`
+  (`TunnelManager.kt:419`). Ha un effetto collaterale, vedi m-r1.
+- **m4 (altalena più lenta):** fatto. Dopo tre cambi senza handshake se ne fa uno ogni 2 minuti (`EndpointPolicy.kt`
+  `toggleDelay`).
+  - Il conteggio cresce solo dentro il mutex, al cambio (`TunnelManager.kt:502`).
+  - Torna a zero con un handshake (`:496`), a ogni «Collega» (`:249`) e quando cambiano le reti (`:563`).
+  - Non resta mai bloccato: l'handshake lo azzera subito.
+- **M-1.0.2-d (il ripristino arma la finestra dei 5 s):** fatto, con `markSwitch()` nel ripristino (`:356`). `reapply`
+  vede il tunnel su e non chiama `lost`. Senza effetti collaterali.
+- **M-1.0.2-e (niente tentativi automatici con un'altra VPN accesa, da Android 11):** fatto.
+  - L'avvio del telefono usa `connectAutomatic` (`:217`). I nuovi tentativi controllano `!foreignVpnNow()` (`:435`).
+  - «VPN sempre attiva» usa ancora `connect()`: giusto, perché lì ci ha scelti Android.
+
+### La domanda: saltare i tentativi può bloccare i nostri ricollegamenti?
+
+No, per tre motivi:
+1. Da Android 11 la nostra rete VPN, anche se ancora elencata, ha il nostro `ownerUid`, quindi non conta come «altra».
+2. Il primo tentativo arriva 30 s dopo `lost()`, quando la nostra rete è sparita da tempo.
+3. La chiusura tardiva non passa dai tentativi automatici ma da `onStateChange`, dove sotto Android 11 decide solo
+   `prepare()`.
+
+Sotto Android 11 `foreignVpn` è sempre falso, quindi i tentativi non si saltano mai.
+
+Altalene: nessun ciclo nuovo. Con Tailscale c'è al massimo un passaggio di mano, vedi m-r1.
+
+### Minori nuovi (non bloccano)
+
+**m-r1. Con lo scambio attivo, dopo `lost()` la VPN passa a Tailscale e i tentativi non la riprendono.** Succede quando
+Tailscale era stato spento da noi.
+- `lost()` lo riaccende subito (`:419`), prima di `scheduleRetry`.
+- Da Android 11, al tentativo dei 30 s Tailscale è acceso: il tentativo si salta, e con lui finiscono anche gli altri
+  (`connectIf` restituisce null, quindi `return@launch`). La nostra VPN resta su «problema» con `vpnWanted = true`.
+- Il testo della resa promette «Riprovo fra 30 secondi», che in questo caso non è vero.
+- Su Android 8–10 il tentativo dei 30 s chiama `prepare` e toglie il posto al Tailscale appena riacceso: un solo
+  passaggio, non un ciclo. In più `tailscalePaused` è già falso, quindi «Scollega» poi non lo riaccende.
+- Succede solo dopo una resa, un cambio non riuscito o il tunnel trovato giù dalla rete di sicurezza, cioè di rado.
+  Tailscale acceso vale comunque più di nessuna VPN.
+
+Se si vuole sistemare, due strade:
+- riaccendere Tailscale solo quando i tentativi finiscono senza successo (o subito, se `!store.vpnWanted`);
+- oppure lasciare tutto com'è e, con Tailscale riacceso, scrivere «Ho riacceso Tailscale; premi «Collega» per tornare a
+  marshmelloVPN» invece di «Riprovo fra 30 secondi».
+
+**m-r2. `otherVpnActive()` conta anche le VPN di altri profili.** `cm.allNetworks` elenca tutte le reti, comprese
+quelle che non valgono per la nostra app, per esempio la VPN aziendale del profilo di lavoro. Da Android 11 una VPN così
+basta per saltare l'avvio e i tentativi automatici, e per dire «permesso perso» a una chiusura tardiva. Quel posto è di
+un altro utente Android e non toglie il nostro. È un caso raro e c'era già in `onStateChange`. Sistemazione possibile:
+guardare solo la rete predefinita dell'app (`cm.activeNetwork`), che è una VPN solo se vale per noi.
+
+Dati personali: 415 oggetti, 5 riferimenti, nessuno stash. Le stesse parole più l'IP del NAS danno **0 risultati**.

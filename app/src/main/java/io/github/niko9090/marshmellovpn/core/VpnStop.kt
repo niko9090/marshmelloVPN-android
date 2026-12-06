@@ -4,6 +4,15 @@ package io.github.niko9090.marshmellovpn.core
 data class StopNotice(val text: String, val notify: Boolean)
 
 /**
+ * Che cosa fare quando il tunnel è caduto da solo (resa dopo tre rimedi, cambio non riuscito, tunnel trovato spento).
+ *
+ * @param text lo stato «problema» e la notifica
+ * @param retry si riprova da soli fra 30 secondi–5 minuti
+ * @param wanted la VPN resta «voluta» (anche all'avvio del telefono)
+ */
+data class LostPlan(val text: String, val retry: Boolean, val wanted: Boolean)
+
+/**
  * La VPN spenta da fuori e il permesso VPN che manca. Android tiene accesa una VPN sola: se un'altra app (per esempio
  * Tailscale, magari con «VPN sempre attiva») si riprende il posto, il tunnel di marshmelloVPN si chiude e il permesso VPN
  * passa a lei. Prima la VPN si spegneva in silenzio; adesso si dice perché.
@@ -32,4 +41,16 @@ object VpnStop {
      */
     fun closedFromOutside(permissionLost: Boolean, foreground: Boolean): StopNotice =
         StopNotice(if (permissionLost) PERMISSION_LOST else STOPPED_OUTSIDE, notify = !foreground)
+
+    /** Il tunnel è caduto da solo e Tailscale, che avevamo spento noi, è stato appena riacceso. */
+    const val TAILSCALE_BACK = "La VPN di casa non risponde: ho riacceso Tailscale. Premi «Collega» per riprovare."
+
+    /**
+     * Dopo che il tunnel è caduto da solo per [reason]. Se Tailscale è appena stato riacceso ([tailscaleRestored]) niente
+     * nuovi tentativi né «Riprovo fra 30 secondi»: marshmelloVPN non gli riprende il posto da sola, decide l'utente con
+     * «Collega». Altrimenti si riprova se la VPN è voluta ([wanted]).
+     */
+    fun afterLost(reason: String, tailscaleRestored: Boolean, wanted: Boolean): LostPlan =
+        if (tailscaleRestored) LostPlan(TAILSCALE_BACK, retry = false, wanted = false)
+        else LostPlan("La VPN si è spenta: $reason", retry = wanted, wanted = wanted)
 }

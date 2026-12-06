@@ -126,9 +126,10 @@ class TunnelManager(private val context: Context, private val store: Store, priv
 
     /**
      * La VPN si è spenta del tutto: «Scollega» dell'utente, spenta da fuori o giù da sola (resa dopo tre rimedi, cambio non
-     * riuscito), per lo scambio con Tailscale. Riceve se il permesso VPN è passato a un'altra app.
+     * riuscito), per lo scambio con Tailscale. Riceve se il permesso VPN è passato a un'altra app; restituisce true se
+     * Tailscale è stato riacceso.
      */
-    @Volatile var onStopped: (permissionLost: Boolean) -> Unit = {}
+    @Volatile var onStopped: (permissionLost: Boolean) -> Boolean = { false }
 
     private val tunnel = object : Tunnel {
         override fun getName(): String = VpnDefaults.TUNNEL_NAME
@@ -405,19 +406,22 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         return error
     }
 
-    /** Il tunnel è caduto da solo: stato «problema», avviso e nuovi tentativi se l'utente la vuole accesa. */
+    /**
+     * Il tunnel è caduto da solo: stato «problema», avviso e nuovi tentativi se l'utente la vuole accesa. Tailscale, se
+     * l'avevamo spento noi, si riaccende: allora niente nuovi tentativi, il posto resta a lui finché l'utente preme
+     * «Collega» ([VpnStop.afterLost]).
+     */
     private fun lost(reason: String) {
         stopPolling()
         base = null
         appliedConfig = null
-        val message = "La VPN si è spenta: $reason"
-        _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
+        val plan = VpnStop.afterLost(reason, tailscaleRestored = onStopped(false), wanted = store.vpnWanted)
+        if (store.vpnWanted != plan.wanted) store.vpnWanted = plan.wanted
+        _state.value = TunnelSnapshot(TunnelPhase.Error, error = plan.text)
         _exit.value = ExitState.Spenta
         stopExitWatch()
-        onProblem(message)
-        // La VPN è giù da sola: Tailscale, se l'avevamo spento noi, si riaccende (i nostri nuovi tentativi lo lasciano stare).
-        onStopped(false)
-        if (store.vpnWanted) scheduleRetry()
+        onProblem(plan.text)
+        if (plan.retry) scheduleRetry() else retryJob?.cancel()
     }
 
     /** Dopo un'accensione automatica non riuscita (avvio del telefono): nuovi tentativi se la VPN è voluta. */

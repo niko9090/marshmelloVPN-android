@@ -36,10 +36,15 @@ class TailscaleBridge(private val context: Context, private val store: Store, pr
     /** Quanto aspettare ancora che la VPN di Tailscale si spenga (0 se non l'abbiamo appena spenta). */
     fun remainingWait(): Long = if (pausedAt == 0L) 0 else TailscaleSwap.remainingWait(System.currentTimeMillis() - pausedAt)
 
-    /** Dopo «Scollega», una VPN spenta dall'app o un «Collega» non riuscito: Tailscale si riaccende se l'avevamo spento noi. */
-    fun afterStop(permissionLost: Boolean) {
+    /**
+     * Dopo «Scollega», una VPN spenta dall'app o un «Collega» non riuscito: Tailscale si riaccende se l'avevamo spento noi.
+     * Restituisce true se gli si è detto di riaccendersi.
+     */
+    fun afterStop(permissionLost: Boolean): Boolean {
         pausedAt = 0L
-        run(TailscaleSwap.afterStop(store.tailscalePaused, permissionLost))
+        val step = TailscaleSwap.afterStop(store.tailscalePaused, permissionLost)
+        run(step)
+        return step.send.isNotEmpty()
     }
 
     private fun run(step: SwapStep) {

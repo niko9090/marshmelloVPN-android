@@ -36,6 +36,29 @@ class VpnStopTest {
     }
 
     @Test
+    fun `VPN caduta da sola con Tailscale riacceso - niente nuovi tentativi e niente «Riprovo»`() {
+        val plan = VpnStop.afterLost(LateClose.GIVE_UP_TEXT, tailscaleRestored = true, wanted = true)
+        assertEquals(VpnStop.TAILSCALE_BACK, plan.text)
+        assertFalse(plan.text.contains("Riprovo"))
+        assertTrue(plan.text.contains("Tailscale") && plan.text.contains("«Collega»"))
+        assertFalse(plan.retry)
+        // Nemmeno all'avvio del telefono marshmelloVPN gli riprende il posto da sola.
+        assertFalse(plan.wanted)
+    }
+
+    @Test
+    fun `VPN caduta da sola senza Tailscale da riaccendere - testo di prima e nuovi tentativi se voluta`() {
+        val plan = VpnStop.afterLost(LateClose.GIVE_UP_TEXT, tailscaleRestored = false, wanted = true)
+        assertEquals("La VPN si è spenta: " + LateClose.GIVE_UP_TEXT, plan.text)
+        assertTrue(plan.retry)
+        assertTrue(plan.wanted)
+        val notWanted = VpnStop.afterLost("il tunnel non è più acceso.", tailscaleRestored = false, wanted = false)
+        assertEquals("La VPN si è spenta: il tunnel non è più acceso.", notWanted.text)
+        assertFalse(notWanted.retry)
+        assertFalse(notWanted.wanted)
+    }
+
+    @Test
     fun `senza permesso VPN si nomina la VPN sempre attiva di un'altra app`() {
         for (text in listOf(VpnStop.PERMISSION_NEEDED, VpnStop.PERMISSION_REFUSED)) {
             assertTrue(text, text.contains("permesso VPN"))
