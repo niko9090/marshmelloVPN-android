@@ -1106,7 +1106,7 @@ al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmC
 | Ordine dei tentativi; senza relay quello della 1.0.2 | `LinkPolicy.kt:62-75`; `TunnelManager.kt:640` |
 | 20 s in UDP, 30 s col relay (2 min dopo tre cambi a vuoto, come la 1.0.2) | `LinkPolicy.kt:91-109`; `TunnelManager.kt:576-637` |
 | Modo «conosciuto», di nuovo dall'inizio dopo 5 minuti senza handshake | `LinkPolicy.kt:115`; `TunnelManager.kt:618` |
-| Rete cambiata col relay in uso: 6 s, poi di nuovo dall'UDP | `LinkPolicy.kt:119-126`; `TunnelManager.kt:709-748` |
+| Rete cambiata: 6 s (dalla correzione 4 del quarto giro con ogni modo), poi di nuovo dal primo modo | `LinkPolicy.kt:119-126`; `TunnelManager.kt:709-748` |
 | Server senza relay (404/400/426): non si riprova (dalla correzione 4: per un'ora o fino al cambio di rete), riga nel registro, subito il modo dopo | `LinkPolicy.kt:87`, `:133`; `WebSocketRelayBridge.kt:184-197`; `RelaySwitch.kt:117-127`; `TunnelManager.kt:382` |
 | Profilo 0.0.0.0/0 col relay: `AllowedIPs` = complemento dell'IPv4 del server del relay | `LinkPolicy.kt:146` (`AllowedIps.without`); `WireGuardConfig.kt:212` |
 | IPv4 del server del relay dal DNS delle reti vere, mai dal tunnel | `LocalNetworks.kt:106`; `RelayUrl.kt:73`; `TunnelManager.kt:653-666` |
@@ -1160,3 +1160,22 @@ Prove: 207, tutte passate. Nuova `RelayPathTest` (3); nuove o cambiate in `LinkP
 | 5 | Il mittente cambia (e il datagramma parte) solo con l'aspetto di WireGuard: almeno 32 byte, tipo 1-4, tre byte a zero | `RelayBridge.kt:51`; `WebSocketRelayBridge.kt:193` |
 | 6 | Socket chiuso se l'avvio del ponte si ferma a metà; ponte chiuso se `open` non riesce in `prepare`; `connect` e la riapertura programmata non lanciano mai (errore raccontato, si riprova con l'attesa); il ciclo UDP racconta un errore inatteso e riparte dopo l'attesa; l'ascoltatore si chiama sempre fuori dal lucchetto del ponte | `WebSocketRelayBridge.kt:66-160`, `:164-190`; `RelaySwitch.kt:57-79` |
 | 7 | **Annullata.** Chiedeva di non rimettere su il profilo nello stesso modo UDP, ma così dal 5G al Wi-Fi di un'azienda che blocca WireGuard il blocco si scopriva solo dopo 5 minuti. Torna la regola (b): a un cambio di rete vero si ricomincia sempre dal primo modo; relay → relay solo se cambia la strada | `LinkPolicy.kt:136`; `TunnelManager.kt:794` |
+
+### Correzioni dalla revisione indipendente del client Android (2530d49..351860d)
+
+Commit `d6c8715` (ponte) e `7751229` (regole e gestore del tunnel). Prove: 218, tutte passate (`testDebugUnitTest`),
+più `assembleDebug`. Nuove: 5 in `WebSocketRelayBridgeTest`, 2 in `RelaySwitchTest`, 3 in `LinkPolicyTest` (più due
+cambiate), 1 in `RelayPathTest`. Emulatore non avviato.
+
+| | Cosa | Dove |
+|---|---|---|
+| 1 | Primo handshake: il WebSocket parte dopo `up(config)`, quindi la prima initiation arrivava col WebSocket non aperto. L'ultima initiation (tipo 1) si tiene e parte all'apertura se ha meno di 5 s; i dati si scartano come prima | `WebSocketRelayBridge.kt:229-242`, `:270-283`, `:366` |
+| 2 | Relay → relay dopo un cambio di rete: `RelayBridge.reconnect()` chiude il WebSocket e ne apre subito uno nuovo con l'attesa azzerata (gli avvisi del vecchio e una riapertura già programmata si ignorano per generazione); `RelaySwitch.networkChanged()` lo chiama sul ponte in uso | `RelayBridge.kt:23`; `WebSocketRelayBridge.kt:104-117`; `RelaySwitch.kt:51-55`; `TunnelManager.kt:840` |
+| 3 | «Server senza relay» con la rete cambiata a VPN spenta: si ricordano le reti del 404/400/426 e all'accensione, se sono altre, si dimentica (`LinkPolicy.forgetRefusal`) | `LinkPolicy.kt:153`; `TunnelManager.kt:331`, `:437`, `:839` |
+| 4 | Dopo un cambio delle reti locali sempre 6 s (`NetworkChangeDelay`), anche in UDP | `LinkPolicy.kt:126` |
+| 5 | «Sempre via HTTPS» in UDP col relay di nuovo disponibile (dopo l'ora di esclusione, o dopo un guasto del ponte): si torna al relay anche con un handshake (`LinkPolicy.backToRelay`), al più ogni 2 minuti dall'ultimo tentativo verso il relay, così un relay saltato non riempie il registro | `LinkPolicy.kt:160`; `TunnelManager.kt:715-735` |
+| 6 | Relay saltato e il tentativo dopo è il profilo già su (stessa uscita, tunnel su): niente spegni-e-riaccendi, solo la riga nel registro; riparte il tempo del tentativo, e `reapply` non segna un cambio né riprova l'uscita | `TunnelManager.kt:497-513`, `:594` |
+| 7 | Senza un IPv4 da togliere il relay si salta anche se le reti del profilo coprono tutto IPv4 (per esempio 0.0.0.0/1 + 128.0.0.0/1, `AllowedIps.coversAll`) o contengono l'IPv4 noto del relay; con l'IPv4 `AllowedIps.without` lo toglie da qualsiasi rete. Testo del registro: «Le reti del tunnel prenderebbero anche il collegamento via HTTPS…» | `LinkPolicy.kt:179`, `:214`, `:252`; `TunnelManager.kt:501` |
+| 8 | DNS dopo i 3 s: il DNS di Android non si interrompe, quindi invece di annullare si tiene una sola ricerca in corso per nome (`RelayPath.hostToResolve`); il tentativo dopo aspetta quella. Se non trova, l'ultimo IPv4 trovato o il nome | `RelayPath.kt:38`; `TunnelManager.kt:760-772` |
+| 9 | `close()` interrompe il thread `relay-udp` che dorme dopo un errore (fino a 15 s) | `WebSocketRelayBridge.kt:145` |
+| 10 | Guasto grave nel ciclo UDP: il ponte si chiude (anche il WebSocket) e lo segnala (`Listener.onBroken`); `RelaySwitch` lo toglie, scrive «Collegamento via HTTPS guasto: …» e il gestore passa subito al modo dopo senza relay (con «sempre via HTTPS» ci torna dopo 2 minuti, punto 5) | `WebSocketRelayBridge.kt:218-225`; `RelaySwitch.kt:145-154`; `TunnelManager.kt:453-466` |

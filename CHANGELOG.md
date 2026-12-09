@@ -6,17 +6,22 @@
 - Dove un firewall riconosce WireGuard e lo blocca (succede in alcune aziende e in alcuni Wi-Fi pubblici), la VPN adesso
   si collega lo stesso: se in 20 secondi il server non risponde, marshmelloVPN manda gli stessi pacchetti WireGuard
   dentro una connessione HTTPS verso il server di sincronizzazione. Lo fa da sola e lo stato dice «Collegata via HTTPS»,
-  anche nel riquadro delle impostazioni rapide.
+  anche nel riquadro delle impostazioni rapide. Il primo contatto col server parte appena la connessione HTTPS è aperta,
+  senza altri 5 secondi di attesa.
 - Via HTTPS è un po' più lenta: quando cambi rete marshmelloVPN riprova prima WireGuard normale e resta via HTTPS solo se
-  serve ancora (dal 5G al Wi-Fi di un'azienda che blocca WireGuard passa via HTTPS in una ventina di secondi). Se il
-  server non risponde per 5 minuti, sceglie di nuovo il collegamento dall'inizio.
+  serve ancora (dal 5G al Wi-Fi di un'azienda che blocca WireGuard passa via HTTPS in una ventina di secondi). Dopo un
+  cambio di rete aspetta 6 secondi che la rete si assesti; se resta via HTTPS riapre subito la connessione, senza
+  aspettare che quella vecchia risulti caduta. Se il server non risponde per 5 minuti, sceglie di nuovo il collegamento
+  dall'inizio.
 - Nuova voce «Collegamento» sotto il pulsante: «Automatico» (di base) oppure «Sempre via HTTPS», per le reti che
-  bloccano WireGuard solo dopo qualche minuto.
-- Usa il proxy di sistema, se c'è. Con «Uscita da casa» la connessione HTTPS non passa dentro la VPN stessa; se
-  l'indirizzo del server (o del proxy) non si trova, per quel tentativo si salta.
+  bloccano WireGuard solo dopo qualche minuto. Se per un po' via HTTPS non si poteva usare, ci torna appena può.
+- Usa il proxy di sistema, se c'è. Con «Uscita da casa» (o un profilo che manda tutto il traffico nel tunnel, anche
+  con più reti come 0.0.0.0/1 e 128.0.0.0/1) la connessione HTTPS non passa dentro la VPN stessa; se l'indirizzo del
+  server (o del proxy) non si trova, per quel tentativo si salta senza spegnere la VPN.
 - Serve il server rdpm-sync 1.3.0 o più recente. Se il server (o un proxy in mezzo) risponde 404, 400 o 426, la VPN
   funziona come prima e il registro dice «Il server non ha risposto al collegamento via HTTPS (HTTP 404): se non è
-  aggiornato, va aggiornato.» (con «Sempre via HTTPS» lo dice anche l'app); si riprova quando cambi rete o dopo un'ora.
+  aggiornato, va aggiornato.» (con «Sempre via HTTPS» lo dice anche l'app); si riprova quando cambi rete (anche a VPN
+  spenta) o dopo un'ora.
 - Un profilo `.conf` importato a mano può indicare l'indirizzo con `Relay = wss://…` nella sezione `[Peer]`;
   altrimenti si usa il nome dell'endpoint con la porta 8443. Una riga `Relay` non valida si ignora e non blocca il
   profilo.
