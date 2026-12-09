@@ -25,9 +25,12 @@ data class WireGuardConfig(
     /** Endpoint del server nella sua LAN (IP:porta), facoltativo: vedi [VpnEndpointChoice]. */
     val lanEndpoint: String = "",
     val allowedIPs: String = VpnDefaults.NETWORK,
+    /** Indirizzo `wss://` del relay (collegamento di riserva via HTTPS), facoltativo: vedi [RelayUrl]. */
+    val relay: String = "",
     val persistentKeepalive: Int = VpnDefaults.KEEPALIVE,
 ) {
-    override fun toString(): String = "WireGuardConfig(address=$address, endpoint=$endpoint, lanEndpoint=$lanEndpoint, allowedIPs=$allowedIPs)"
+    override fun toString(): String =
+        "WireGuardConfig(address=$address, endpoint=$endpoint, lanEndpoint=$lanEndpoint, relay=$relay, allowedIPs=$allowedIPs)"
 
     /** Elenco dei problemi, in italiano (vuoto se la configurazione è valida). */
     fun validate(): List<String> {
@@ -38,6 +41,7 @@ data class WireGuardConfig(
         if (!WireGuardKeys.isValidKey(peerPublicKey)) errors += "La chiave pubblica del server non è valida (32 byte in base64)."
         if (parseEndpoint(endpoint) == null) errors += "L'endpoint deve essere nome-o-IP:porta, per esempio vpn.example.com:51820."
         if (lanEndpoint.isNotEmpty() && parseEndpoint(lanEndpoint) == null) errors += "LanEndpoint deve essere nome-o-IP:porta, per esempio 192.168.1.10:51820."
+        if (relay.isNotEmpty() && RelayUrl.parse(relay) == null) errors += "Relay deve essere un indirizzo wss://, per esempio wss://vpn.example.com:8443/v1/vpn/relay."
         val allowed = splitList(allowedIPs)
         if (allowed.isEmpty() || !allowed.all { parseCidr(it) != null }) errors += "AllowedIPs deve contenere reti IPv4 con prefisso (per esempio 10.66.0.0/24)."
         if (persistentKeepalive !in 0..65535) errors += "PersistentKeepalive deve essere tra 0 e 65535."
@@ -46,7 +50,7 @@ data class WireGuardConfig(
 
     val isValid: Boolean get() = validate().isEmpty()
 
-    /** Testo per la libreria WireGuard (formato wg-quick): senza LanEndpoint, che la libreria non conosce. */
+    /** Testo per la libreria WireGuard (formato wg-quick): senza LanEndpoint e Relay, che la libreria non conosce. */
     fun toWgQuick(): String = buildString {
         append("[Interface]\n")
         append("PrivateKey = ").append(privateKey).append('\n')
@@ -92,7 +96,7 @@ data class WireGuardConfig(
         }
 
         /**
-         * Legge un .conf con un [Interface] e un [Peer] (anche la riga LanEndpoint dei profili di Windows).
+         * Legge un .conf con un [Interface] e un [Peer] (anche le righe LanEndpoint e Relay dei profili di Windows).
          * @throws IllegalArgumentException se la struttura non torna.
          */
         fun parse(conf: String): WireGuardConfig {
@@ -123,6 +127,7 @@ data class WireGuardConfig(
                     "peer" to "publickey" -> cfg.copy(peerPublicKey = value)
                     "peer" to "endpoint" -> cfg.copy(endpoint = value)
                     "peer" to "lanendpoint" -> cfg.copy(lanEndpoint = value)
+                    "peer" to "relay" -> cfg.copy(relay = value)
                     "peer" to "allowedips" -> cfg.copy(allowedIPs = value)
                     "peer" to "persistentkeepalive" -> cfg.copy(
                         persistentKeepalive = value.takeIf { v -> v.isNotEmpty() && v.all { it in '0'..'9' } && v.length <= 5 }?.toInt()
@@ -194,8 +199,20 @@ object VpnExit {
     }
 }
 
-/** Il profilo da dare al tunnel: endpoint scelto e, se richiesta, uscita da casa. */
+/** Il profilo da dare al tunnel: endpoint scelto (o il ponte del relay) e, se richiesta, uscita da casa. */
 object TunnelPlan {
     fun build(base: WireGuardConfig, useLan: Boolean, exit: Boolean): WireGuardConfig =
         VpnExit.apply(VpnEndpointChoice.apply(base, useLan), exit)
+
+    /**
+     * Col relay ([LinkMode.Relay] e [relay] non null) l'endpoint diventa il ponte locale `127.0.0.1:porta` e, se le
+     * reti del tunnel contengono il server del relay (0.0.0.0/0: uscita da casa o un .conf con tutto il traffico), il
+     * suo IPv4 ne esce come /32 ([AllowedIps.without]): altrimenti la connessione del relay entrerebbe nel tunnel stesso.
+     */
+    fun build(base: WireGuardConfig, mode: LinkMode, exit: Boolean, relay: RelayRoute?): WireGuardConfig {
+        val plan = build(base, mode == LinkMode.Lan, exit)
+        if (mode != LinkMode.Relay || relay == null) return plan
+        val nets = relay.serverIp?.let { AllowedIps.without(WireGuardConfig.splitList(plan.allowedIPs), it).joinToString(", ") }
+        return plan.copy(endpoint = "${RelayBridge.LOCAL_HOST}:${relay.localPort}", allowedIPs = nets ?: plan.allowedIPs)
+    }
 }

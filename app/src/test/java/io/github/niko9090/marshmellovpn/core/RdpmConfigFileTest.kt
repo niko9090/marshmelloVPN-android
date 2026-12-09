@@ -143,6 +143,18 @@ class RdpmConfigFileTest {
         assertEquals("10.66.0.9/32", f.vpn!!.address)
         assertEquals("192.168.1.10:51820", f.vpn!!.lanEndpoint)
         assertFalse(f.vpn!!.requestKeyFromServer)
+        assertEquals("", f.vpn!!.relay)
+    }
+
+    @Test
+    fun `un conf WireGuard con la chiave Relay`() {
+        val key = WireGuardKeys.generate()
+        val conf = "[Interface]\nPrivateKey = ${key.privateKey}\nAddress = 10.66.0.9/32\n\n[Peer]\n" +
+            "PublicKey = YW5jaGUtcXVlc3RhLWUtdW5hLWNoaWF2ZS1maW50YSE=\nEndpoint = vpn.example.com:51820\n" +
+            "Relay = wss://vpn.example.com:8443/v1/vpn/relay\nAllowedIPs = 10.66.0.0/24\n"
+        assertEquals("wss://vpn.example.com:8443/v1/vpn/relay", RdpmConfigFile.parse(conf).vpn!!.relay)
+        val bad = errors(conf.replace("wss://", "http://"))
+        assertTrue(bad.toString(), bad.any { it.startsWith("Relay deve essere un indirizzo wss://") })
     }
 
     @Test

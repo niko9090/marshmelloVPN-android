@@ -8,6 +8,7 @@ import kotlinx.serialization.json.intOrNull
 /**
  * Dati della VPN di questo telefono (la chiave privata no: sta a parte, cifrata con il Keystore di Android).
  * [manual] = profilo da un .conf WireGuard, con chiave e indirizzo già decisi: non si registra sul server.
+ * [relay] = la chiave `Relay` del .conf (vuota per il profilo dell'account: lì vale l'indirizzo del server, [RelayUrl]).
  */
 @Serializable
 data class VpnProfile(
@@ -20,6 +21,7 @@ data class VpnProfile(
     val allowedIPs: String = VpnDefaults.NETWORK,
     val persistentKeepalive: Int = VpnDefaults.KEEPALIVE,
     val manual: Boolean = false,
+    val relay: String = "",
 ) {
     /** Indirizzo VPN senza «/32» (come lo mostra la plancia). */
     val shortAddress: String get() = DashboardModel.stripMask(address)
@@ -37,6 +39,7 @@ data class VpnProfile(
         lanEndpoint = lanEndpoint,
         allowedIPs = allowedIPs.ifBlank { VpnDefaults.NETWORK },
         persistentKeepalive = persistentKeepalive,
+        relay = relay,
     )
 
     /** Riporta nel profilo i dati assegnati dal server. */

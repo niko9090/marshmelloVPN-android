@@ -166,4 +166,57 @@ class WireGuardTest {
         assertEquals("1.1.1.1, 9.9.9.9", p.dns)
         assertTrue(p.toWgQuick().contains("DNS = 1.1.1.1, 9.9.9.9\n"))
     }
+
+    // ---------- relay (collegamento di riserva via HTTPS) ----------
+
+    @Test
+    fun `chiave Relay nel Peer - letta come LanEndpoint, mai data alla libreria`() {
+        val c = config()
+        val conf = "[Interface]\nPrivateKey = ${c.privateKey}\nAddress = 10.66.0.7/32\nDNS = 10.66.0.1\n\n" +
+            "[Peer]\nPublicKey = $serverKey\nEndpoint = vpn.example.com:51820\nLanEndpoint = 192.168.1.10:51820\n" +
+            "Relay = wss://vpn.example.com:8443/v1/vpn/relay\nAllowedIPs = 10.66.0.0/24\nPersistentKeepalive = 25\n"
+        val parsed = WireGuardConfig.parse(conf)
+        assertEquals("wss://vpn.example.com:8443/v1/vpn/relay", parsed.relay)
+        assertTrue(parsed.validate().toString(), parsed.isValid)
+        // La libreria WireGuard non conosce Relay (né LanEndpoint): rifiuterebbe il profilo.
+        assertFalse(parsed.toWgQuick().contains("Relay"))
+        assertEquals(c.copy(relay = "wss://vpn.example.com:8443/v1/vpn/relay"), parsed)
+    }
+
+    @Test
+    fun `chiave Relay non valida`() {
+        val errors = config().copy(relay = "ws://vpn.example.com:8443/v1/vpn/relay").validate()
+        assertEquals(1, errors.size)
+        assertTrue(errors[0], errors[0].startsWith("Relay deve essere un indirizzo wss://"))
+    }
+
+    @Test
+    fun `piano del tunnel col relay - endpoint sul ponte locale`() {
+        val p = TunnelPlan.build(config(), LinkMode.Relay, exit = false, relay = RelayRoute(localPort = 40123, serverIp = "203.0.113.5"))
+        assertEquals("127.0.0.1:40123", p.endpoint)
+        // Senza «tutto il traffico» il server del relay è già fuori dal tunnel: le reti restano quelle.
+        assertEquals("10.66.0.0/24", p.allowedIPs)
+        assertTrue(p.isValid)
+        // I modi UDP come prima.
+        assertEquals("192.168.1.10:51820", TunnelPlan.build(config(), LinkMode.Lan, exit = false, relay = null).endpoint)
+        assertEquals("vpn.example.com:51820", TunnelPlan.build(config(), LinkMode.Public, exit = false, relay = null).endpoint)
+    }
+
+    @Test
+    fun `piano del tunnel col relay e tutto il traffico - il server del relay esce dalle rotte`() {
+        val p = TunnelPlan.build(config(), LinkMode.Relay, exit = true, relay = RelayRoute(40123, "203.0.113.5"))
+        val nets = WireGuardConfig.splitList(p.allowedIPs)
+        assertFalse(VpnExit.hasAllTraffic(p.allowedIPs))
+        assertTrue(nets.contains("10.66.0.0/24"))
+        // Il complemento di 203.0.113.5: 32 reti, nessuna contiene il server del relay.
+        assertEquals(33, nets.size)
+        assertTrue(p.isValid)
+        assertTrue(p.toWgQuick().contains("Endpoint = 127.0.0.1:40123\n"))
+        // Un profilo .conf con 0.0.0.0/0 (uscita spenta) vale lo stesso.
+        val conf = TunnelPlan.build(config().copy(allowedIPs = "0.0.0.0/0"), LinkMode.Relay, exit = false, relay = RelayRoute(40123, "203.0.113.5"))
+        assertEquals(32, WireGuardConfig.splitList(conf.allowedIPs).size)
+        // IPv4 del server non trovato: le rotte non cambiano (la connessione del relay è un tentativo come gli altri).
+        val unknown = TunnelPlan.build(config(), LinkMode.Relay, exit = true, relay = RelayRoute(40123, null))
+        assertTrue(VpnExit.hasAllTraffic(unknown.allowedIPs))
+    }
 }

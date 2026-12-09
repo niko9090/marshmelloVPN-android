@@ -1,0 +1,227 @@
+package io.github.niko9090.marshmellovpn.core
+
+import io.github.niko9090.marshmellovpn.core.LinkMode.Lan
+import io.github.niko9090.marshmellovpn.core.LinkMode.Public
+import io.github.niko9090.marshmellovpn.core.LinkMode.Relay
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+/**
+ * L'ordine dei tentativi col collegamento di riserva via HTTPS (documento «VPN via HTTPS», regole comuni): 20 s in UDP,
+ * 30 s col relay, il modo «conosciuto» dopo il primo handshake, di nuovo dall'inizio dopo 5 minuti di silenzio o quando
+ * la rete cambia. Senza relay l'ordine resta quello della 1.0.2.
+ */
+class LinkPolicyTest {
+    private fun order(inside: Boolean = false, hasLan: Boolean = true, hint: Boolean = true, relay: Boolean = true, always: Boolean = false) =
+        LinkPolicy.order(inside = inside, hasLan = hasLan, lanHint = hint, relay = relay, alwaysRelay = always)
+
+    @Test
+    fun `fuori dalla rete del server - pubblico, relay, casa`() {
+        assertEquals(listOf(Public, Relay, Lan), order())
+        // La casa solo con la stessa barra 24 (da un'altra rete l'IP di casa non risponde: regola della 1.0.2).
+        assertEquals(listOf(Public, Relay), order(hint = false))
+        assertEquals(listOf(Public, Relay), order(hasLan = false))
+    }
+
+    @Test
+    fun `dentro la rete del server - casa, pubblico, relay`() {
+        assertEquals(listOf(Lan, Public, Relay), order(inside = true))
+        // «Dentro» vuol dire casa dimostrata: senza endpoint di casa non si può.
+        assertEquals(listOf(Public, Relay), order(inside = true, hasLan = false, hint = false))
+    }
+
+    @Test
+    fun `senza relay l'ordine di oggi`() {
+        assertEquals(listOf(Public, Lan), order(relay = false))
+        assertEquals(listOf(Public), order(relay = false, hint = false))
+        assertEquals(listOf(Lan, Public), order(inside = true, relay = false))
+    }
+
+    @Test
+    fun `sempre via HTTPS - subito il relay, se c'è`() {
+        assertEquals(listOf(Relay), order(always = true))
+        assertEquals(listOf(Relay), order(inside = true, always = true))
+        // Server senza relay: si torna all'ordine automatico.
+        assertEquals(listOf(Public, Lan), order(relay = false, always = true))
+    }
+
+    @Test
+    fun `il prossimo tentativo e poi di nuovo dall'inizio`() {
+        val out = order()
+        assertEquals(Relay, LinkPolicy.next(Public, out))
+        assertEquals(Lan, LinkPolicy.next(Relay, out))
+        assertEquals(Public, LinkPolicy.next(Lan, out))
+        val inside = order(inside = true)
+        assertEquals(Public, LinkPolicy.next(Lan, inside))
+        assertEquals(Relay, LinkPolicy.next(Public, inside))
+        assertEquals(Lan, LinkPolicy.next(Relay, inside))
+        // Un modo che non c'è più (per esempio il relay di un server che non lo ha): si riparte dal primo.
+        assertEquals(Public, LinkPolicy.next(Relay, order(relay = false)))
+        assertEquals(Public, LinkPolicy.next(Lan, order(hint = false, relay = false)))
+    }
+
+    @Test
+    fun `20 secondi in UDP, 30 col relay, 2 minuti dopo tre cambi a vuoto`() {
+        assertEquals(20_000L, LinkPolicy.attemptTimeout(Public, 0))
+        assertEquals(20_000L, LinkPolicy.attemptTimeout(Lan, 2))
+        assertEquals(30_000L, LinkPolicy.attemptTimeout(Relay, 0))
+        assertEquals(30_000L, LinkPolicy.attemptTimeout(Relay, 2))
+        assertEquals(120_000L, LinkPolicy.attemptTimeout(Public, 3))
+        assertEquals(120_000L, LinkPolicy.attemptTimeout(Relay, 5))
+    }
+
+    private fun advance(
+        mode: LinkMode = Public,
+        order: List<LinkMode> = order(),
+        seen: Boolean = false,
+        since: Long = 20_000,
+        keepalive: Boolean = true,
+        toggles: Int = 0,
+    ) = LinkPolicy.shouldAdvance(mode, order, seen, since, keepalive, toggles)
+
+    @Test
+    fun `rete di sicurezza - si passa al prossimo modo senza handshake`() {
+        assertTrue(advance())
+        assertFalse(advance(since = 19_999))
+        assertFalse(advance(seen = true))
+        // Senza keepalive l'handshake non arriva da solo: lì il silenzio non vuol dire niente.
+        assertFalse(advance(keepalive = false))
+        // Il relay ha 30 secondi.
+        assertFalse(advance(mode = Relay, since = 29_999))
+        assertTrue(advance(mode = Relay, since = 30_000))
+        // Dopo tre cambi a vuoto uno ogni 2 minuti.
+        assertFalse(advance(toggles = 3, since = 119_999))
+        assertTrue(advance(toggles = 3, since = 120_000))
+    }
+
+    @Test
+    fun `rete di sicurezza - con un solo modo non si cambia`() {
+        assertFalse(advance(order = listOf(Public)))
+        assertFalse(advance(mode = Relay, order = listOf(Relay), since = 60_000))
+        // Il modo in uso non è più nell'ordine (per esempio «sempre via HTTPS» appena scelto): si cambia.
+        assertTrue(advance(mode = Public, order = listOf(Relay)))
+    }
+
+    @Test
+    fun `senza relay - come la rete di sicurezza della 1_0_2`() {
+        // Dal pubblico verso casa solo con la stessa barra 24 e l'endpoint di casa nel profilo.
+        assertTrue(advance(mode = Public, order = order(relay = false)))
+        assertFalse(advance(mode = Public, order = order(relay = false, hint = false)))
+        assertFalse(advance(mode = Public, order = order(relay = false, hasLan = false, hint = false)))
+        // Da casa verso il pubblico sempre.
+        assertTrue(advance(mode = Lan, order = order(relay = false, hint = false)))
+        assertEquals(Public, LinkPolicy.next(Lan, order(relay = false, hint = false)))
+    }
+
+    @Test
+    fun `modo conosciuto - si sceglie di nuovo dopo 5 minuti senza handshake`() {
+        assertFalse(LinkPolicy.shouldStartOver(handshakeSeen = true, sinceHandshakeMs = 299_999, keepalive = true))
+        assertTrue(LinkPolicy.shouldStartOver(handshakeSeen = true, sinceHandshakeMs = 300_000, keepalive = true))
+        // Non ancora conosciuto: decide la rete di sicurezza.
+        assertFalse(LinkPolicy.shouldStartOver(handshakeSeen = false, sinceHandshakeMs = 600_000, keepalive = true))
+        assertFalse(LinkPolicy.shouldStartOver(handshakeSeen = true, sinceHandshakeMs = null, keepalive = true))
+        assertFalse(LinkPolicy.shouldStartOver(handshakeSeen = true, sinceHandshakeMs = 600_000, keepalive = false))
+    }
+
+    @Test
+    fun `rete cambiata - 6 secondi col relay, poi di nuovo dall'UDP`() {
+        assertEquals(6_000L, LinkPolicy.networkDelay(Relay))
+        assertEquals(2_000L, LinkPolicy.networkDelay(Public))
+        assertEquals(2_000L, LinkPolicy.networkDelay(Lan))
+        // Il primo modo si rimette su per provarlo davvero (handshake nuovo), anche se è quello di adesso…
+        assertTrue(LinkPolicy.restartsAfterNetworkChange(current = Relay, first = Public))
+        assertTrue(LinkPolicy.restartsAfterNetworkChange(current = Public, first = Public))
+        assertTrue(LinkPolicy.restartsAfterNetworkChange(current = Lan, first = Public))
+        // …tranne il relay con «sempre via HTTPS»: il ponte si ricollega da solo.
+        assertFalse(LinkPolicy.restartsAfterNetworkChange(current = Relay, first = Relay))
+    }
+
+    @Test
+    fun `server senza relay - 404, 400 o 426 all'upgrade`() {
+        assertTrue(LinkPolicy.serverWithoutRelay(404))
+        assertTrue(LinkPolicy.serverWithoutRelay(400))
+        assertTrue(LinkPolicy.serverWithoutRelay(426))
+        // Occupato, VPN spenta, Caddy senza rdpm-sync: tentativi falliti come gli altri.
+        assertFalse(LinkPolicy.serverWithoutRelay(429))
+        assertFalse(LinkPolicy.serverWithoutRelay(503))
+        assertFalse(LinkPolicy.serverWithoutRelay(502))
+        assertFalse(LinkPolicy.serverWithoutRelay(101))
+    }
+
+    @Test
+    fun `ponte - riapertura dopo 1, 2, 5 e poi 15 secondi`() {
+        assertEquals(listOf(1_000L, 2_000L, 5_000L, 15_000L, 15_000L, 15_000L), (0..5).map { LinkPolicy.reconnectDelay(it) })
+    }
+
+    // ---------- tutto il traffico: il server del relay fuori dalle rotte ----------
+
+    private fun ipv4(text: String): Long = IpText.parseIpv4(text)!!.fold(0L) { acc, b -> (acc shl 8) or b.toLong() }
+
+    private fun covers(cidrs: List<String>, ip: String): Boolean = cidrs.any { c ->
+        val cidr = WireGuardConfig.parseCidr(c)!!
+        val mask = if (cidr.prefix == 0) 0L else (0xFFFFFFFFL shl (32 - cidr.prefix)) and 0xFFFFFFFFL
+        (ipv4(cidr.ip) and mask) == (ipv4(ip) and mask)
+    }
+
+    @Test
+    fun `complemento di un indirizzo - tutto tranne quello`() {
+        val nets = AllowedIps.without(listOf("0.0.0.0/0"), "203.0.113.5")
+        assertEquals(32, nets.size)
+        assertFalse(covers(nets, "203.0.113.5"))
+        for (ip in listOf("203.0.113.4", "203.0.113.6", "0.0.0.0", "255.255.255.255", "10.66.0.1", "1.1.1.1", "203.0.112.5")) {
+            assertTrue(ip, covers(nets, ip))
+        }
+        assertTrue(nets.all { WireGuardConfig.parseCidr(it) != null })
+    }
+
+    @Test
+    fun `complemento - solo le reti che contengono il server cambiano`() {
+        assertEquals(listOf("10.66.0.0/24"), AllowedIps.without(listOf("10.66.0.0/24"), "203.0.113.5"))
+        val nets = AllowedIps.without(listOf("10.66.0.0/24", "0.0.0.0/0"), "203.0.113.5")
+        assertEquals("10.66.0.0/24", nets.first())
+        assertEquals(33, nets.size)
+        // Una rete più piccola che lo contiene: si apre solo lì.
+        val small = AllowedIps.without(listOf("203.0.113.0/24"), "203.0.113.5")
+        assertEquals(8, small.size)
+        assertFalse(covers(small, "203.0.113.5"))
+        assertTrue(covers(small, "203.0.113.4"))
+        assertFalse(covers(small, "203.0.114.1"))
+        // Il server stesso come /32: sparisce.
+        assertEquals(emptyList<String>(), AllowedIps.without(listOf("203.0.113.5/32"), "203.0.113.5"))
+        // Non IPv4: niente da togliere.
+        assertEquals(listOf("0.0.0.0/0"), AllowedIps.without(listOf("0.0.0.0/0"), "vpn.example.com"))
+    }
+
+    // ---------- testi ----------
+
+    @Test
+    fun `registro - il modo in uso`() {
+        assertEquals("Tunnel acceso (via HTTPS: la rete blocca WireGuard)", LinkText.up(Relay, alwaysRelay = false))
+        assertEquals("Tunnel acceso (via HTTPS: «sempre via HTTPS» nelle impostazioni)", LinkText.up(Relay, alwaysRelay = true))
+        assertEquals("Tunnel acceso (UDP, endpoint pubblico)", LinkText.up(Public, alwaysRelay = false))
+        assertEquals("Tunnel acceso (UDP, endpoint di casa)", LinkText.up(Lan, alwaysRelay = true))
+        assertEquals("Il server non ha il collegamento via HTTPS: aggiornalo.", LinkText.NO_RELAY)
+        assertEquals("Provo via HTTPS (wss://vpn.example.com:8443/v1/vpn/relay)", LinkText.trying(Relay, "wss://vpn.example.com:8443/v1/vpn/relay"))
+        assertEquals("Provo WireGuard in UDP (endpoint pubblico)", LinkText.trying(Public, null))
+    }
+
+    @Test
+    fun `stato per l'utente - via HTTPS quando il relay è in uso`() {
+        assertEquals("Collegata via HTTPS", PlanciaText.title(VpnState.Collegata, viaRelay = true))
+        assertEquals("Collegata", PlanciaText.title(VpnState.Collegata, viaRelay = false))
+        assertEquals("Mi collego via HTTPS…", PlanciaText.title(VpnState.Collegamento, viaRelay = true))
+        assertEquals("Il server non risponde", PlanciaText.title(VpnState.MaiRisposto, viaRelay = true))
+        val up = TunnelSnapshot(TunnelPhase.Up, "10.66.0.7", startedAt = Instant.EPOCH)
+        assertEquals("Collegata via HTTPS: questa rete blocca WireGuard.", PlanciaText.linkNote(up.copy(viaRelay = true), relayAlways = false))
+        assertEquals("Collegata via HTTPS, come chiesto in «Collegamento».", PlanciaText.linkNote(up.copy(viaRelay = true), relayAlways = true))
+        assertEquals("Collegata dalla rete di casa.", PlanciaText.linkNote(up.copy(usingLan = true), relayAlways = false))
+        assertEquals("", PlanciaText.linkNote(up, relayAlways = false))
+        assertEquals("", PlanciaText.linkNote(up.copy(phase = TunnelPhase.Error, viaRelay = true), relayAlways = false))
+        assertEquals("Collegata via HTTPS", PlanciaText.tileText(TunnelPhase.Up, viaRelay = true))
+        assertEquals("Collegata", PlanciaText.tileText(TunnelPhase.Up, viaRelay = false))
+        assertEquals("Problema", PlanciaText.tileText(TunnelPhase.Error, viaRelay = true))
+    }
+}

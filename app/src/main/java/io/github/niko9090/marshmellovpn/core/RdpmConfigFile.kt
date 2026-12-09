@@ -30,6 +30,8 @@ data class RdpmConfigVpn(
     val privateKey: String = "",
     /** Endpoint del server nella sua LAN: solo dai .conf che lo hanno (profili di Windows). */
     val lanEndpoint: String = "",
+    /** Indirizzo del relay (chiave `Relay`): solo dai .conf che lo hanno. */
+    val relay: String = "",
 ) {
     val effectiveAllowedIPs: String get() = allowedIPs.ifEmpty { network }
 
@@ -213,7 +215,7 @@ data class RdpmConfigFile(
                     endpoint = wg.endpoint, serverPublicKey = wg.peerPublicKey, network = VpnDefaults.NETWORK,
                     allowedIPs = wg.allowedIPs, dns = wg.dns, keepalive = wg.persistentKeepalive,
                     address = wg.address, privateKey = wg.privateKey, requestKeyFromServer = false,
-                    lanEndpoint = wg.lanEndpoint,
+                    lanEndpoint = wg.lanEndpoint, relay = wg.relay,
                 ),
             )
         }

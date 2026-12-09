@@ -28,6 +28,8 @@ data class TunnelSnapshot(
     val startedAt: Instant? = null,
     val error: String = "",
     val usingLan: Boolean = false,
+    /** Il profilo applicato passa dal relay (collegamento di riserva via HTTPS). */
+    val viaRelay: Boolean = false,
 )
 
 /** Lo stato della VPN come lo legge l'utente. */
@@ -74,6 +76,30 @@ object PlanciaText {
         VpnState.MaiRisposto -> "Il server non risponde"
         VpnState.Errore -> "La VPN non si è accesa"
         VpnState.Scollegamento -> "Mi scollego…"
+    }
+
+    /** Il titolo con «via HTTPS» quando il relay è in uso (collegata o mentre si collega). */
+    fun title(state: VpnState, viaRelay: Boolean): String = when {
+        viaRelay && state == VpnState.Collegata -> "Collegata via HTTPS"
+        viaRelay && state == VpnState.Collegamento -> "Mi collego via HTTPS…"
+        else -> title(state)
+    }
+
+    /** Riga sotto i dettagli con la VPN su: come è collegata (vuota col solito endpoint pubblico). */
+    fun linkNote(s: TunnelSnapshot, relayAlways: Boolean): String = when {
+        s.phase != TunnelPhase.Up -> ""
+        s.viaRelay -> if (relayAlways) "Collegata via HTTPS, come chiesto in «Collegamento»." else "Collegata via HTTPS: questa rete blocca WireGuard."
+        s.usingLan -> "Collegata dalla rete di casa."
+        else -> ""
+    }
+
+    /** Il sottotitolo del riquadro nelle impostazioni rapide. */
+    fun tileText(phase: TunnelPhase, viaRelay: Boolean): String = when (phase) {
+        TunnelPhase.Up -> if (viaRelay) "Collegata via HTTPS" else "Collegata"
+        TunnelPhase.Starting -> "Mi collego…"
+        TunnelPhase.Stopping -> "Mi scollego…"
+        TunnelPhase.Error -> "Problema"
+        TunnelPhase.Off -> "Spenta"
     }
 
     /** Testo del pulsante grande. */
