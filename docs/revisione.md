@@ -1107,7 +1107,7 @@ al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmC
 | 20 s in UDP, 30 s col relay (2 min dopo tre cambi a vuoto, come la 1.0.2) | `LinkPolicy.kt:91-109`; `TunnelManager.kt:576-637` |
 | Modo «conosciuto», di nuovo dall'inizio dopo 5 minuti senza handshake | `LinkPolicy.kt:115`; `TunnelManager.kt:618` |
 | Rete cambiata col relay in uso: 6 s, poi di nuovo dall'UDP | `LinkPolicy.kt:119-126`; `TunnelManager.kt:709-748` |
-| Server senza relay (404/400/426): non si riprova per la sessione, riga nel registro, subito il modo dopo | `LinkPolicy.kt:87`, `:133`; `WebSocketRelayBridge.kt:184-197`; `RelaySwitch.kt:117-127`; `TunnelManager.kt:382` |
+| Server senza relay (404/400/426): non si riprova (dalla correzione 4: per un'ora o fino al cambio di rete), riga nel registro, subito il modo dopo | `LinkPolicy.kt:87`, `:133`; `WebSocketRelayBridge.kt:184-197`; `RelaySwitch.kt:117-127`; `TunnelManager.kt:382` |
 | Profilo 0.0.0.0/0 col relay: `AllowedIPs` = complemento dell'IPv4 del server del relay | `LinkPolicy.kt:146` (`AllowedIps.without`); `WireGuardConfig.kt:212` |
 | IPv4 del server del relay dal DNS delle reti vere, mai dal tunnel | `LocalNetworks.kt:106`; `RelayUrl.kt:73`; `TunnelManager.kt:653-666` |
 | «Collegamento: automatico / sempre via HTTPS» | `Store.kt:118`; `TunnelManager.kt:363`; `VpnCard.kt:101-122`; `AppViewModel.kt` |
@@ -1118,15 +1118,13 @@ al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmC
 
 - **(a) Fuori casa l'endpoint di casa entra nell'ordine solo con la stessa barra 24** (regola della 1.0.2), non solo
   «se il profilo ce l'ha» come dice il documento: da un'altra rete non può funzionare e allunga il giro di 20 s.
-- **(b) Ogni cambio vero delle reti locali rimette su il primo modo, anche se è quello in uso.** Solo un handshake nuovo
-  dice se la rete nuova lascia passare WireGuard: senza, un'azienda che blocca l'UDP si scoprirebbe solo dopo i 5 minuti
-  di silenzio. Costa 1,5 s di VPN giù a ogni cambio vero (non ai callback con le stesse reti). Fa eccezione relay →
-  relay con «sempre via HTTPS»: il ponte si ricollega da solo.
-- **(c) L'IPv4 del server del relay si cerca a ogni «Collega» (in attesa solo con «sempre via HTTPS») e prima di ogni
-  passaggio al relay, al massimo 3 s e fuori dal lucchetto.** Se non si trova si usa l'ultimo trovato; se non c'è
-  nemmeno quello, le rotte restano come sono e il tentativo col relay, con 0.0.0.0/0, fallisce come gli altri.
-- **(d) Il client del relay risolve il nome all'IPv4 già trovato** (un `Dns` di OkHttp), così si collega proprio
-  all'indirizzo tolto dalle rotte; SNI e Host restano il nome.
+- **(b) Superata dalla correzione 7:** un cambio vero delle reti locali rimette su il profilo solo cambiando modo.
+- **(c) La strada del relay (proxy di sistema e IPv4) si cerca a ogni «Collega» (in attesa solo con «sempre via
+  HTTPS») e prima di ogni passaggio al relay, al massimo 3 s e fuori dal lucchetto.** Se non si trova si usa l'ultimo
+  IPv4 trovato o il nome; con 0.0.0.0/0 e niente da togliere dalle rotte il relay si salta (correzione 3).
+- **(d) Il client del relay si collega proprio all'IPv4 tolto dalle rotte** (un `Dns` di OkHttp con i nomi già
+  risolti, e per gli altri il DNS delle reti vere); SNI e Host restano il nome. Il proxy scelto prima si dà al client
+  esplicitamente, così le rotte e il client usano la stessa strada.
 - **(e) «Registro» su Android vuol dire logcat** (etichetta «marshmelloVPN»): l'app non ha un registro suo. Il server
   senza relay con «sempre via HTTPS» si dice anche nell'app, perché lì il relay era una scelta dell'utente.
 - **(f) Il ponte accetta un server che non conferma il sottoprotocollo** (rifiuta solo uno diverso), come i proxy che
@@ -1134,13 +1132,29 @@ al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmC
 
 ### Preoccupazioni dell'implementatore
 
-- **Un proxy di sistema con 0.0.0.0/0:** l'IP del proxy non esce dalle rotte del tunnel, quindi col relay la connessione
-  verso il proxy entrerebbe nel tunnel stesso. Raro sul telefono (proxy del Wi-Fi più uscita da casa); il documento non
-  lo dice.
-- **Un'altra app del telefono che scrive sulla porta del ponte** diventa «l'ultimo indirizzo» e riceve le risposte del
-  server (cifrate: può solo disturbare). Il documento chiede proprio questa regola; si potrebbe accettare solo la porta
-  da cui scrive WireGuard la prima volta.
+- **Proxy di sistema con 0.0.0.0/0** e **un'altra app che scrive sulla porta del ponte:** sistemati dalle correzioni 3 e
+  5.
+- **Proxy con la VPN accesa:** `ProxySelector.getDefault()` di Android segue la rete predefinita dell'app, che con la
+  VPN su è la VPN stessa (senza proxy suo vale quello globale, se c'è). Il proxy del solo Wi-Fi può quindi non vedersi:
+  allora si va diretti, come senza proxy. Da provare su un Wi-Fi con proxy.
+- **Roaming nello stesso modo (correzione 7):** su una rete nuova che blocca l'UDP il blocco si scopre solo con i 5
+  minuti senza handshake, perché senza rimettere su il profilo non c'è un handshake nuovo da aspettare.
 - **Ping:** solo quello di OkHttp ogni 20 s; il server può avere un suo limite di inattività.
 - **`HomeProbeTest` «https con il certificato del nome pubblico - si»** è fallita una volta su più giri (1,2 s, poi
   passata in 2,2 s): la prova della 1.0.2 ha 1,5 s per collegarsi, TLS compreso, e la macchina era carica. Non toccata.
 - **Con la VPN in background il polling è ogni 15 s:** i 20 e 30 s diventano fino a 30 e 45 s (come la 1.0.2).
+
+### Correzioni dalla revisione del client Windows (stessa logica)
+
+Prove: 207, tutte passate. Nuova `RelayPathTest` (3); nuove o cambiate in `LinkPolicyTest`, `RelayUrlTest`,
+`WireGuardTest`, `RdpmConfigFileTest`, `RelaySwitchTest` e `WebSocketRelayBridgeTest`.
+
+| | Cosa | Dove |
+|---|---|---|
+| 1 | L'attesa del ponte riparte da 1 s solo dopo una connessione utile (un messaggio binario dal server o 30 s aperta); altrimenti 1/2/5/15 s. Aperture e cadute nel registro solo all'inizio di una serie; una riaperta si dice al primo messaggio | `LinkPolicy.kt:157`; `WebSocketRelayBridge.kt:206-305`; `RelayBridge.kt` (Listener) |
+| 2 | Una chiave `Relay` non valida non rende invalido il profilo (né il file): si ignora, una riga nel registro una volta, e vale la regola dopo | `WireGuardConfig.kt:44`; `RelayUrl.kt:60`; `TunnelManager.kt:302` |
+| 3 | Proxy di sistema per l'indirizzo: col proxy si risolve solo il proxy, ed è il suo IPv4 a uscire dalle rotte; senza, il server. Al massimo 3 s, poi il nome. Con 0.0.0.0/0 e niente da togliere il relay si salta per quel tentativo, con una riga nel registro | `RelayPath.kt`; `LinkPolicy.kt:164`; `RelayHttp.client` (`WebSocketRelayBridge.kt:326`); `TunnelManager.kt:449-470`, `:698`; `LocalNetworks.kt:112` |
+| 4 | 404/400/426 può essere un proxy aziendale: si dimentica al cambio di rete e dopo un'ora; il testo dice che il server non ha risposto (HTTP codice) e che, se non è aggiornato, va aggiornato | `LinkPolicy.kt:147`, `:214`; `RelaySwitch.kt:36-47`, `onUnsupported`; `TunnelManager.kt:772` |
+| 5 | Il mittente cambia (e il datagramma parte) solo con l'aspetto di WireGuard: almeno 32 byte, tipo 1-4, tre byte a zero | `RelayBridge.kt:51`; `WebSocketRelayBridge.kt:193` |
+| 6 | Socket chiuso se l'avvio del ponte si ferma a metà; ponte chiuso se `open` non riesce in `prepare`; `connect` e la riapertura programmata non lanciano mai (errore raccontato, si riprova con l'attesa); il ciclo UDP racconta un errore inatteso e riparte dopo l'attesa; l'ascoltatore si chiama sempre fuori dal lucchetto del ponte | `WebSocketRelayBridge.kt:66-160`, `:164-190`; `RelaySwitch.kt:57-79` |
+| 7 | Cambio di rete: il profilo si rimette su solo se cambia il modo; relay → relay solo se cambia la strada (proxy o IPv4) | `LinkPolicy.kt:136`; `TunnelManager.kt:794` |
