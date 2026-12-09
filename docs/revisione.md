@@ -1078,3 +1078,69 @@ un altro utente Android e non toglie il nostro. È un caso raro e c'era già in 
 guardare solo la rete predefinita dell'app (`cm.activeNetwork`), che è una VPN solo se vale per noi.
 
 Dati personali: 415 oggetti, 5 riferimenti, nessuno stash. Le stesse parole più l'IP del NAS danno **0 risultati**.
+
+---
+
+## 1.1.0: VPN via HTTPS (note dell'implementatore, da controllare)
+
+Commit `42cf44b`, `32f4c3f`, `b5fe1f5`, `16c60e0` (dopo la 1.0.2). Documento:
+`Desk_remoto/docs/superpowers/specs/2026-12-09-vpn-via-https-design.md`, «Protocollo relay versione 1» lato client,
+«Lato client: regole comuni» e «Rilasci». Serve rdpm-sync 1.3.0; con un server vecchio l'app fa come la 1.0.2.
+
+Prove sulla JVM: 193, tutte passate (`testDebugUnitTest`), più `assembleDebug`. Nuove: `RelayUrlTest` (8),
+`LinkPolicyTest` (18), `WebSocketRelayBridgeTest` (10, MockWebServer con l'upgrade WebSocket e un `DatagramSocket` locale
+al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmConfigFileTest`. Tolte le 2 di
+`EndpointPolicy.shouldToggle`, sostituito da `LinkPolicy`. Emulatore non avviato: niente prova sul telefono.
+
+### Requisiti
+
+| | Dove |
+|---|---|
+| Chiave `Relay` in `[Peer]`, come `LanEndpoint` (non va in wg-quick) | `WireGuardConfig.kt:44`, `:130`; `RdpmConfigFile.kt:218`; `Accounts.kt:186` |
+| Regola 2 con l'https dell'account, solo per il profilo dato dal server; `.conf` senza account: regola 3 | `RelayUrl.kt:57-65` |
+| Ponte `DatagramSocket` 127.0.0.1 ↔ WebSocket, sottoprotocollo `marshmellovpn-relay.1`, un datagramma = un messaggio binario (1–2048 byte), testo ignorato | `WebSocketRelayBridge.kt:56-205` |
+| Risposte verso l'ultimo indirizzo da cui ha scritto WireGuard; datagrammi scartati col WebSocket giù | `WebSocketRelayBridge.kt:118-140`, `:165-171` |
+| Riapertura dopo 1/2/5/15 s | `LinkPolicy.kt:136`, `WebSocketRelayBridge.kt:105-115` |
+| Certificato non controllato solo in questo client, con il perché; SNI e Host col nome; proxy di sistema | `WebSocketRelayBridge.kt:220-262` |
+| Dietro un'interfaccia, logica provata con un finto ponte | `RelayBridge.kt`, `RelaySwitch.kt` |
+| Ordine dei tentativi; senza relay quello della 1.0.2 | `LinkPolicy.kt:62-75`; `TunnelManager.kt:640` |
+| 20 s in UDP, 30 s col relay (2 min dopo tre cambi a vuoto, come la 1.0.2) | `LinkPolicy.kt:91-109`; `TunnelManager.kt:576-637` |
+| Modo «conosciuto», di nuovo dall'inizio dopo 5 minuti senza handshake | `LinkPolicy.kt:115`; `TunnelManager.kt:618` |
+| Rete cambiata col relay in uso: 6 s, poi di nuovo dall'UDP | `LinkPolicy.kt:119-126`; `TunnelManager.kt:709-748` |
+| Server senza relay (404/400/426): non si riprova per la sessione, riga nel registro, subito il modo dopo | `LinkPolicy.kt:87`, `:133`; `WebSocketRelayBridge.kt:184-197`; `RelaySwitch.kt:117-127`; `TunnelManager.kt:382` |
+| Profilo 0.0.0.0/0 col relay: `AllowedIPs` = complemento dell'IPv4 del server del relay | `LinkPolicy.kt:146` (`AllowedIps.without`); `WireGuardConfig.kt:212` |
+| IPv4 del server del relay dal DNS delle reti vere, mai dal tunnel | `LocalNetworks.kt:106`; `RelayUrl.kt:73`; `TunnelManager.kt:653-666` |
+| «Collegamento: automatico / sempre via HTTPS» | `Store.kt:118`; `TunnelManager.kt:363`; `VpnCard.kt:101-122`; `AppViewModel.kt` |
+| «via HTTPS» dove si vede lo stato | `PlanciaText.kt:82-98`; `VpnCard.kt`; `VpnTileService.kt:54` |
+| Regole della 1.0.2 (un rimedio per cambio, resa dopo tre in 60 s, profilo di prima se il cambio non riesce, scambio con Tailscale) | invariate: `apply` passa ancora da giù → 1,5 s → su; col relay `RelaySwitch.rollback` rimette anche il ponte di prima (`TunnelManager.kt:417-475`) |
+
+### Scelte dell'implementatore
+
+- **(a) Fuori casa l'endpoint di casa entra nell'ordine solo con la stessa barra 24** (regola della 1.0.2), non solo
+  «se il profilo ce l'ha» come dice il documento: da un'altra rete non può funzionare e allunga il giro di 20 s.
+- **(b) Ogni cambio vero delle reti locali rimette su il primo modo, anche se è quello in uso.** Solo un handshake nuovo
+  dice se la rete nuova lascia passare WireGuard: senza, un'azienda che blocca l'UDP si scoprirebbe solo dopo i 5 minuti
+  di silenzio. Costa 1,5 s di VPN giù a ogni cambio vero (non ai callback con le stesse reti). Fa eccezione relay →
+  relay con «sempre via HTTPS»: il ponte si ricollega da solo.
+- **(c) L'IPv4 del server del relay si cerca a ogni «Collega» (in attesa solo con «sempre via HTTPS») e prima di ogni
+  passaggio al relay, al massimo 3 s e fuori dal lucchetto.** Se non si trova si usa l'ultimo trovato; se non c'è
+  nemmeno quello, le rotte restano come sono e il tentativo col relay, con 0.0.0.0/0, fallisce come gli altri.
+- **(d) Il client del relay risolve il nome all'IPv4 già trovato** (un `Dns` di OkHttp), così si collega proprio
+  all'indirizzo tolto dalle rotte; SNI e Host restano il nome.
+- **(e) «Registro» su Android vuol dire logcat** (etichetta «marshmelloVPN»): l'app non ha un registro suo. Il server
+  senza relay con «sempre via HTTPS» si dice anche nell'app, perché lì il relay era una scelta dell'utente.
+- **(f) Il ponte accetta un server che non conferma il sottoprotocollo** (rifiuta solo uno diverso), come i proxy che
+  tolgono l'intestazione.
+
+### Preoccupazioni dell'implementatore
+
+- **Un proxy di sistema con 0.0.0.0/0:** l'IP del proxy non esce dalle rotte del tunnel, quindi col relay la connessione
+  verso il proxy entrerebbe nel tunnel stesso. Raro sul telefono (proxy del Wi-Fi più uscita da casa); il documento non
+  lo dice.
+- **Un'altra app del telefono che scrive sulla porta del ponte** diventa «l'ultimo indirizzo» e riceve le risposte del
+  server (cifrate: può solo disturbare). Il documento chiede proprio questa regola; si potrebbe accettare solo la porta
+  da cui scrive WireGuard la prima volta.
+- **Ping:** solo quello di OkHttp ogni 20 s; il server può avere un suo limite di inattività.
+- **`HomeProbeTest` «https con il certificato del nome pubblico - si»** è fallita una volta su più giri (1,2 s, poi
+  passata in 2,2 s): la prova della 1.0.2 ha 1,5 s per collegarsi, TLS compreso, e la macchina era carica. Non toccata.
+- **Con la VPN in background il polling è ogni 15 s:** i 20 e 30 s diventano fino a 30 e 45 s (come la 1.0.2).
