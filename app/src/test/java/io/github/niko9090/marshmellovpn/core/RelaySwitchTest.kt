@@ -24,6 +24,7 @@ class RelaySwitchTest {
     ) : RelayBridge {
         var opened = 0
         var connects = 0
+        var reconnects = 0
         var closed = false
 
         override fun open(): Int {
@@ -36,6 +37,10 @@ class RelaySwitchTest {
             connects++
         }
 
+        override fun reconnect() {
+            reconnects++
+        }
+
         override fun close() {
             closed = true
         }
@@ -44,6 +49,7 @@ class RelaySwitchTest {
     private val made = mutableListOf<FakeBridge>()
     private val log = mutableListOf<String>()
     private val withoutRelay = mutableListOf<Int>()
+    private var broken = 0
     private var clock = 1_000_000L
     private var failOpen = false
 
@@ -51,6 +57,7 @@ class RelaySwitchTest {
         newBridge = { url, path, listener -> FakeBridge(url, path, listener, 40_000 + made.size, failOpen).also { made += it } },
         log = { log += it },
         onServerWithoutRelay = { withoutRelay += it },
+        onBroken = { broken++ },
         now = { clock },
     )
 
@@ -151,6 +158,35 @@ class RelaySwitchTest {
         assertFalse(relay.available)
         relay.networkChanged()
         assertTrue(relay.available)
+    }
+
+    @Test
+    fun `rete cambiata col relay in uso - il WebSocket si riapre subito`() {
+        // Dal Wi-Fi al 5G con «sempre via HTTPS»: il WebSocket di prima è morto, non si aspetta che il ping se ne accorga.
+        relay.networkChanged()
+        relay.prepare(url, path("203.0.113.5"))
+        assertEquals(0, made[0].reconnects)
+        relay.commit(true)
+        relay.networkChanged()
+        assertEquals(1, made[0].reconnects)
+        relay.commit(false)
+        relay.networkChanged()
+        assertEquals(1, made[0].reconnects)
+    }
+
+    @Test
+    fun `ponte guasto - chiuso e segnalato, il tentativo cade subito`() {
+        relay.prepare(url, path("203.0.113.5"))
+        relay.commit(true)
+        made[0].listener.onBroken("guasto nel ponte locale")
+        assertTrue(made[0].closed)
+        assertFalse(relay.inUse)
+        assertEquals(1, broken)
+        assertTrue(relay.available)
+        assertTrue(log.toString(), log.contains("Collegamento via HTTPS guasto: guasto nel ponte locale"))
+        // Un avviso da un ponte non più in uso non conta.
+        made[0].listener.onBroken("ancora")
+        assertEquals(1, broken)
     }
 
     @Test

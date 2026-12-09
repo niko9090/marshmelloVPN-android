@@ -13,12 +13,14 @@ package io.github.niko9090.marshmellovpn.core
  * @param newBridge crea un ponte per l'indirizzo e la strada del client (nell'app [WebSocketRelayBridge])
  * @param log una riga del registro
  * @param onServerWithoutRelay il server ha risposto 404/400/426 (il codice) al relay in uso: si passa al prossimo modo
+ * @param onBroken il ponte in uso si è guastato e chiuso ([RelayBridge.Listener.onBroken]): il tentativo è fallito
  * @param now l'ora, per l'ora di attesa dopo «server senza relay»
  */
 class RelaySwitch(
     private val newBridge: (url: String, path: RelayPath, listener: RelayBridge.Listener) -> RelayBridge,
     private val log: (String) -> Unit,
     private val onServerWithoutRelay: (httpCode: Int) -> Unit,
+    private val onBroken: () -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
@@ -41,9 +43,15 @@ class RelaySwitch(
     /** Il codice dell'ultima risposta 404/400/426, finché vale ([available] falso). */
     val unsupportedCode: Int? get() = if (available) null else lastCode
 
-    /** Le reti locali sono cambiate: un proxy aziendale che rispondeva 404/400/426 può non esserci più, si riprova. */
+    /**
+     * Le reti locali sono cambiate: un proxy aziendale che rispondeva 404/400/426 può non esserci più, si riprova. Col
+     * relay in uso il WebSocket di prima è probabilmente morto (dal Wi-Fi al 5G): si riapre subito
+     * ([RelayBridge.reconnect]), senza aspettare che il ping se ne accorga.
+     */
     fun networkChanged() {
         unsupportedAt = null
+        val bridge = synchronized(lock) { current?.bridge }
+        bridge?.let { runCatching { it.reconnect() } }
     }
 
     /** Il profilo applicato passa dal ponte. */
@@ -132,6 +140,17 @@ class RelaySwitch(
 
         override fun onProblem(reason: String) {
             if (inUse()) log("Collegamento via HTTPS non riuscito: $reason")
+        }
+
+        override fun onBroken(reason: String) {
+            val bridge = synchronized(lock) {
+                if (current !== slot) return
+                current = null
+                slot.bridge
+            }
+            runCatching { bridge.close() }
+            log("Collegamento via HTTPS guasto: $reason")
+            onBroken()
         }
 
         override fun onUnsupported(httpCode: Int) {

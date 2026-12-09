@@ -31,11 +31,16 @@ import javax.net.ssl.X509TrustManager
  * risponde 404/400/426 ([LinkPolicy.serverWithoutRelay]) non si riprova più.
  *
  * Nessun errore resta in silenzio: un'eccezione inattesa nei cicli del ponte si racconta ([RelayBridge.Listener.onProblem])
- * e il ciclo riparte dopo l'attesa; [connect] non lancia mai.
+ * e il ciclo riparte dopo l'attesa; un guasto grave chiude il ponte e si segnala ([RelayBridge.Listener.onBroken]);
+ * [connect] non lancia mai.
+ *
+ * Il primo handshake di WireGuard arriva di solito prima che il WebSocket sia aperto (GoBackend è su prima): l'ultima
+ * initiation si tiene e parte all'apertura, se ha meno di [HELD_INIT_MS], così non si aspetta il REKEY di 5 s.
  *
  * @param client di solito [RelayHttp.client]
  * @param reconnectDelay l'attesa dopo n cadute o tentativi falliti di fila (0 = la prima)
- * @param now l'ora, per i 30 s di una connessione utile
+ * @param now l'ora, per i 30 s di una connessione utile e i 5 s dell'initiation tenuta
+ * @param newSocket il socket UDP del ponte (di solito [localSocket]; nelle prove uno finto)
  */
 class WebSocketRelayBridge(
     private val url: String,
@@ -43,10 +48,16 @@ class WebSocketRelayBridge(
     private val listener: RelayBridge.Listener,
     private val reconnectDelay: (Int) -> Long = LinkPolicy::reconnectDelay,
     private val now: () -> Long = System::currentTimeMillis,
+    private val newSocket: () -> DatagramSocket = ::localSocket,
 ) : RelayBridge {
     private val lock = Any()
     @Volatile private var socket: DatagramSocket? = null
+    private var reader: Thread? = null
     private var timer: ScheduledExecutorService? = null
+
+    /** L'ultima initiation di WireGuard arrivata col WebSocket non aperto, e quando. Col lucchetto. */
+    private var heldInit: ByteArray? = null
+    private var heldAt = 0L
 
     /** Il WebSocket aperto (dopo `onOpen`); null mentre si collega o è caduto. */
     @Volatile private var open: WebSocket? = null
@@ -66,9 +77,12 @@ class WebSocketRelayBridge(
     override fun open(): Int = synchronized(lock) {
         check(!closed) { "ponte già chiuso" }
         socket?.let { return it.localPort }
-        val s = DatagramSocket(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0))
+        val s = newSocket()
         try {
-            Thread({ readLoop(s) }, "relay-udp").apply { isDaemon = true }.start()
+            reader = Thread({ readLoop(s) }, "relay-udp-${s.localPort}").apply {
+                isDaemon = true
+                start()
+            }
         } catch (e: Throwable) {
             // Nessun socket perso se l'avvio si ferma a metà.
             s.close()
@@ -87,10 +101,26 @@ class WebSocketRelayBridge(
         tellProblem(problem)
     }
 
+    override fun reconnect() {
+        val old: WebSocket?
+        val problem = synchronized(lock) {
+            if (closed || !wanted) return
+            old = open ?: connecting
+            open = null
+            connecting = null
+            failures = 0
+            // openWebSocket cambia generazione: gli avvisi del vecchio e una riapertura già programmata si ignorano.
+            openWebSocket()
+        }
+        old?.let { runCatching { it.cancel() } }
+        tellProblem(problem)
+    }
+
     override fun close() {
         val ws: WebSocket?
         val pending: WebSocket?
         val s: DatagramSocket?
+        val r: Thread?
         val t: ScheduledExecutorService?
         synchronized(lock) {
             if (closed) return
@@ -99,15 +129,20 @@ class WebSocketRelayBridge(
             ws = open
             pending = connecting
             s = socket
+            r = reader
             t = timer
             open = null
             connecting = null
             socket = null
+            reader = null
             timer = null
+            heldInit = null
         }
         runCatching { ws?.close(1000, null) }
         if (pending !== ws) runCatching { pending?.cancel() }
         s?.close()
+        // Il ciclo UDP può dormire fino a 15 s dopo un errore: si sveglia ed esce subito.
+        if (r !== Thread.currentThread()) r?.interrupt()
         t?.shutdownNow()
     }
 
@@ -182,8 +217,10 @@ class WebSocketRelayBridge(
                     return
                 }
             } catch (e: Throwable) {
-                // Un guasto grave (memoria finita): si segnala e il ponte smette di leggere; il tentativo fallirà come gli altri.
-                notify { listener.onProblem("guasto nel ponte locale: ${e.javaClass.simpleName}") }
+                // Un guasto grave (memoria finita): il ponte non resta sordo, si chiude e lo dice, così il tentativo cade subito.
+                if (closed) return
+                close()
+                notify { listener.onBroken("guasto nel ponte locale: ${e.javaClass.simpleName}") }
                 return
             }
         }
@@ -194,7 +231,16 @@ class WebSocketRelayBridge(
         if (length !in 1..RelayBridge.MAX_MESSAGE) return
         if (!RelayBridge.looksLikeWireGuard(buf, length)) return
         lastPeer = from
-        val ws = open ?: return // caduto: si scarta, WireGuard ritrasmette
+        val ws = open ?: synchronized(lock) {
+            open ?: run {
+                // Non aperto: si scarta (WireGuard ritrasmette), ma l'ultima initiation si tiene per l'apertura.
+                if (buf[0] == INITIATION) {
+                    heldInit = buf.copyOf(length)
+                    heldAt = now()
+                }
+                null
+            }
+        } ?: return
         // Niente coda lunga dietro una rete lenta: meglio perdere un datagramma che ritardarli tutti.
         if (ws.queueSize() > MAX_QUEUE) return
         ws.send(buf.toByteString(0, length))
@@ -213,6 +259,8 @@ class WebSocketRelayBridge(
         private fun current(): Boolean = !closed && gen == generation && !finished
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            // L'initiation tenuta da mandare appena aperto.
+            var held: ByteArray? = null
             val tell = synchronized(lock) {
                 if (!current()) {
                     webSocket.cancel()
@@ -227,11 +275,14 @@ class WebSocketRelayBridge(
                     connecting = null
                     opened = true
                     openedAt = now()
+                    held = heldInit?.takeIf { now() - heldAt < HELD_INIT_MS }
+                    heldInit = null
                     // Si racconta solo all'inizio di una serie; dopo connessioni inutili, al primo messaggio.
                     announced = failures == 0
                     announced
                 }
             }
+            held?.let { runCatching { webSocket.send(it.toByteString()) } }
             when (tell) {
                 null -> webSocket.close(1002, "sottoprotocollo")
                 true -> notify { listener.onConnected() }
@@ -304,9 +355,18 @@ class WebSocketRelayBridge(
         }
     }
 
-    private companion object {
+    companion object {
         /** Byte già in coda nel WebSocket oltre i quali un datagramma nuovo si scarta. */
-        const val MAX_QUEUE = 256L * 1024
+        private const val MAX_QUEUE = 256L * 1024
+
+        /** Il tipo del primo messaggio dell'handshake WireGuard (initiation). */
+        private const val INITIATION: Byte = 1
+
+        /** Un'initiation tenuta più a lungo non serve: WireGuard ne manda una nuova dopo 5 s (REKEY_TIMEOUT). */
+        const val HELD_INIT_MS = 5_000L
+
+        /** Il socket UDP del ponte: 127.0.0.1, porta libera. */
+        fun localSocket(): DatagramSocket = DatagramSocket(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0))
     }
 }
 

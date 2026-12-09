@@ -62,6 +62,10 @@ class WebSocketRelayBridgeTest {
         override fun onProblem(reason: String) {
             events.add("problema")
         }
+
+        override fun onBroken(reason: String) {
+            events.add("rotto")
+        }
     }
 
     /** Le attese chieste dal ponte prima di riaprire il WebSocket (il numero di cadute di fila). */
@@ -114,11 +118,24 @@ class WebSocketRelayBridgeTest {
         delayMs: Long = 100,
         path: RelayPath = RelayPath(),
         fallback: Dns = Dns.SYSTEM,
+        newSocket: (() -> DatagramSocket)? = null,
     ) = WebSocketRelayBridge(
         url, RelayHttp.client(path, fallback), listener,
         reconnectDelay = { failures -> delays.add(failures); delayMs },
         now = { clock },
+        newSocket = newSocket ?: { WebSocketRelayBridge.localSocket() },
     ).also { bridges.add(it) }
+
+    /** Un socket del ponte che non riceve mai: ogni `receive` lancia quello che dà [fail] (finché non è chiuso). */
+    private class FailingSocket(private val fail: () -> Throwable) :
+        DatagramSocket(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)) {
+        override fun receive(p: DatagramPacket) {
+            if (isClosed) throw java.net.SocketException("chiuso")
+            throw fail()
+        }
+    }
+
+    private fun readerAlive(port: Int): Boolean = Thread.getAllStackTraces().keys.any { it.name == "relay-udp-$port" && it.isAlive }
 
     private fun dns(lookup: (String) -> List<InetAddress>) = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = lookup(hostname)
@@ -194,6 +211,101 @@ class WebSocketRelayBridgeTest {
         assertTrue(wg.nothing())
         ws.send(byteArrayOf(1, 2, 3).toByteString())
         assertArrayEquals(byteArrayOf(1, 2, 3), wg.receiveBytes())
+    }
+
+    @Test
+    fun `primo handshake prima che il WebSocket sia aperto - tenuto e mandato all'apertura`() {
+        val side = ServerSide()
+        server.enqueue(upgrade(side))
+        server.start()
+        val bridge = bridge()
+        val port = bridge.open()
+        val wg = wireGuard()
+        // GoBackend è su prima del WebSocket: l'initiation arriva al ponte quando non c'è ancora dove mandarla.
+        val init = wgPacket(1, 148)
+        wg.sendTo(port, wgPacket(4, 32))
+        wg.sendTo(port, init)
+        Thread.sleep(200)
+        bridge.connect()
+        assertEquals("aperto", next())
+        // Si manda solo l'ultima initiation (i dati si scartano), una volta: niente REKEY di 5 s da aspettare.
+        assertArrayEquals(init, side.binary.poll(5, TimeUnit.SECONDS))
+        assertNull(side.binary.poll(300, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun `primo handshake vecchio di 5 secondi - non si manda`() {
+        val side = ServerSide()
+        server.enqueue(upgrade(side))
+        server.start()
+        val bridge = bridge()
+        val port = bridge.open()
+        wireGuard().sendTo(port, wgPacket(1, 148))
+        Thread.sleep(200)
+        // WireGuard ne avrà già mandata un'altra (REKEY): quella vecchia non serve più.
+        clock += 5_000
+        bridge.connect()
+        assertEquals("aperto", next())
+        assertNull(side.binary.poll(300, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun `riapri subito (rete cambiata) - WebSocket nuovo senza attesa`() {
+        val first = ServerSide()
+        val second = ServerSide()
+        server.enqueue(upgrade(first))
+        server.enqueue(upgrade(second))
+        server.start()
+        val bridge = bridge(delayMs = 10_000)
+        val port = bridge.open()
+        bridge.connect()
+        assertEquals("aperto", next())
+        assertNotNull(first.opened.poll(5, TimeUnit.SECONDS))
+        // Dal Wi-Fi al 5G il WebSocket di prima è morto ma il ping non se n'è ancora accorto.
+        bridge.reconnect()
+        assertNotNull(second.opened.poll(5, TimeUnit.SECONDS))
+        assertEquals("aperto", next())
+        assertEquals(emptyList<Int>(), delays.toList())
+        val wg = wireGuard()
+        val until = System.currentTimeMillis() + 5_000
+        var got: ByteArray? = null
+        while (got == null && System.currentTimeMillis() < until) {
+            wg.sendTo(port, wgPacket(4, 32))
+            got = second.binary.poll(50, TimeUnit.MILLISECONDS)
+        }
+        assertNotNull(got)
+        assertNull(first.binary.poll(100, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun `chiuso mentre il ciclo UDP aspetta dopo un errore - il thread esce subito`() {
+        server.start()
+        val bridge = bridge(delayMs = 10_000, newSocket = { FailingSocket { java.io.IOException("errore finto") } })
+        val port = bridge.open()
+        assertEquals("problema", next())
+        assertTrue(readerAlive(port))
+        bridge.close()
+        val until = System.currentTimeMillis() + 2_000
+        while (readerAlive(port) && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertFalse(readerAlive(port))
+    }
+
+    @Test
+    fun `guasto grave nel ciclo UDP - ponte chiuso e guasto segnalato`() {
+        val side = ServerSide()
+        server.enqueue(upgrade(side))
+        server.start()
+        val fail = java.util.concurrent.atomic.AtomicBoolean(false)
+        val bridge = bridge(newSocket = { FailingSocket { if (fail.get()) OutOfMemoryError("finto") else java.net.SocketTimeoutException("attesa") } })
+        bridge.open()
+        bridge.connect()
+        assertEquals("problema", next())
+        assertEquals("aperto", next())
+        fail.set(true)
+        // Il ponte non resta sordo: si chiude (anche il WebSocket) e lo dice, così il tentativo cade subito.
+        assertEquals("rotto", next())
+        assertEquals(1000, side.closing.poll(5, TimeUnit.SECONDS))
+        assertTrue(runCatching { bridge.open() }.isFailure)
     }
 
     @Test

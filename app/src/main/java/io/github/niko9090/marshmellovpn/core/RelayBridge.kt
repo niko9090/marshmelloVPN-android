@@ -16,6 +16,12 @@ interface RelayBridge {
     /** Collega il WebSocket, e lo ricollega se cade, finché non si chiude il ponte. Più chiamate valgono come una. */
     fun connect()
 
+    /**
+     * La rete è cambiata: il WebSocket di prima è probabilmente morto, ma il ping se ne accorgerebbe solo dopo 20-40 s.
+     * Lo chiude e ne apre subito uno nuovo, con l'attesa azzerata. Niente se non è collegato ([connect]) o è chiuso.
+     */
+    fun reconnect()
+
     /** Chiude il WebSocket e il socket UDP; il ponte non si usa più. */
     fun close()
 
@@ -33,6 +39,9 @@ interface RelayBridge {
 
         /** Il WebSocket è caduto o non si è aperto, o un errore inatteso nel ponte: riprova da solo dopo [LinkPolicy.reconnectDelay]. */
         fun onProblem(reason: String) {}
+
+        /** Guasto grave nel ponte (per esempio memoria finita): si è chiuso da solo e non serve più; il tentativo cade. */
+        fun onBroken(reason: String) {}
     }
 
     companion object {
