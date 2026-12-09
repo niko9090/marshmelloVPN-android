@@ -216,6 +216,8 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                     tailscaleInstalled = vm.tailscaleInstalled,
                     tailscaleSwap = vm.tailscaleSwap,
                     onTailscaleSwap = { vm.changeTailscaleSwap(it) },
+                    relayAlways = vm.relayAlways,
+                    onRelayAlways = { vm.changeRelayAlways(it) },
                 )
             }
             vm.busy?.let { label ->

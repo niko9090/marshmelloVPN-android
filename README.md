@@ -54,6 +54,13 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   stessa rete 192.168.1.x non basta (ce l'hanno tante case): dal Wi-Fi chiede al server, al suo indirizzo di casa, se
   risponde con il suo certificato. Risceglie solo quando cambi rete (un altro Wi-Fi, dal Wi-Fi al 5G) e prova l'altro
   endpoint se il server non risponde entro 20 secondi.
+- **Collegamento via HTTPS**: dove un firewall riconosce WireGuard e lo blocca (succede in alcune aziende), se in 20
+  secondi il server non risponde marshmelloVPN manda gli stessi pacchetti WireGuard dentro una connessione HTTPS verso
+  il server di sincronizzazione (`wss://<server>:8443/v1/vpn/relay`), da sola. Lo stato dice «Collegata via HTTPS».
+  Quando cambi rete riprova prima WireGuard normale, che è più veloce. In «Collegamento» puoi scegliere «Sempre via
+  HTTPS» per le reti che bloccano WireGuard dopo qualche minuto. Serve rdpm-sync 1.3.0 o più recente: con un server più
+  vecchio l'app lo scrive nel registro e usa WireGuard come prima. Un profilo `.conf` può indicare l'indirizzo con la
+  riga `Relay = wss://…` nella sezione `[Peer]`.
 - I cambi di endpoint e di uscita non la lasciano mai spenta: se Android la chiude subito dopo un cambio, la rimette
   su da sola (dopo tre volte in un minuto si ferma, lo dice e riprova più tardi).
 - **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. Quando la accendi, marshmelloVPN
@@ -113,7 +120,8 @@ Il rilascio si fa con `.\scripts\release.ps1 -Version x.y.z`: versione, prove, A
 ## Struttura
 
 - `core` — logica pura provata sulla JVM: segreto di accesso, chiavi e profilo WireGuard, file `.rdpmconfig`, client
-  HTTP del server, scelta dell'endpoint e prova della rete di casa, scambio con Tailscale, protocollo fra PC e
+  HTTP del server, scelta dell'endpoint e prova della rete di casa, collegamento via HTTPS (ordine dei tentativi, ponte
+  UDP ↔ WebSocket), scambio con Tailscale, protocollo fra PC e
   Wake-on-LAN, testi della plancia, aggiornamenti.
 - `data` — salvataggi e segreti cifrati, account.
 - `vpn` — tunnel (GoBackend di WireGuard), reti del telefono, scambio con Tailscale, accensione dei PC, riavvio,

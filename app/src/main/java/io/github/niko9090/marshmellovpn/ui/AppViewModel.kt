@@ -86,6 +86,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var tailscaleSwap by mutableStateOf(store.tailscaleSwap)
         private set
+
+    /** «Collegamento: sempre via HTTPS» (spento: «automatico»). */
+    var relayAlways by mutableStateOf(store.relayAlways)
+        private set
     var followed by mutableStateOf(store.followList().names)
         private set
     var accountVersion by mutableStateOf(0)
@@ -331,6 +335,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tailscaleSwap = on
     }
 
+    /** «Collegamento: automatico / sempre via HTTPS»; con la VPN accesa il collegamento si sceglie di nuovo. */
+    fun changeRelayAlways(on: Boolean) {
+        relayAlways = on
+        viewModelScope.launch {
+            graph.tunnel.setRelayAlways(on)
+            relayAlways = store.relayAlways
+        }
+    }
+
     fun disconnect() = work(null) { graph.tunnel.disconnect() }
 
     fun setExit(on: Boolean) {
@@ -344,6 +357,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun syncExitFromStore() {
         exitWanted = store.exitWanted
         tailscaleSwap = store.tailscaleSwap
+        relayAlways = store.relayAlways
         tailscaleInstalled = graph.tailscale.installed()
     }
 

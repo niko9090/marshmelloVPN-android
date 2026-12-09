@@ -1,5 +1,23 @@
 # Novità di marshmelloVPN per Android
 
+## 1.1.0
+
+**VPN via HTTPS**
+- Dove un firewall riconosce WireGuard e lo blocca (succede in alcune aziende e in alcuni Wi-Fi pubblici), la VPN adesso
+  si collega lo stesso: se in 20 secondi il server non risponde, marshmelloVPN manda gli stessi pacchetti WireGuard
+  dentro una connessione HTTPS verso il server di sincronizzazione. Lo fa da sola e lo stato dice «Collegata via HTTPS»,
+  anche nel riquadro delle impostazioni rapide.
+- Via HTTPS è un po' più lenta: quando cambi rete marshmelloVPN riprova prima WireGuard normale e resta via HTTPS solo se
+  serve ancora. Se il server non risponde per 5 minuti, sceglie di nuovo il collegamento dall'inizio.
+- Nuova voce «Collegamento» sotto il pulsante: «Automatico» (di base) oppure «Sempre via HTTPS», per le reti che
+  bloccano WireGuard solo dopo qualche minuto.
+- Con «Uscita da casa» la connessione HTTPS non passa dentro la VPN stessa.
+- Serve il server rdpm-sync 1.3.0 o più recente. Con un server più vecchio la VPN funziona come prima, e la riga «Il
+  server non ha il collegamento via HTTPS: aggiornalo.» finisce nel registro (con «Sempre via HTTPS» lo dice anche
+  l'app).
+- Un profilo `.conf` importato a mano può indicare l'indirizzo con `Relay = wss://…` nella sezione `[Peer]`;
+  altrimenti si usa il nome dell'endpoint con la porta 8443.
+
 ## 1.0.2
 
 **VPN**

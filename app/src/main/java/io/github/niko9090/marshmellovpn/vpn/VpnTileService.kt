@@ -8,6 +8,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import io.github.niko9090.marshmellovpn.MainActivity
 import io.github.niko9090.marshmellovpn.MarshmelloApp
+import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +29,7 @@ class VpnTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         watch?.cancel()
-        watch = scope.launch { graph.tunnel.state.collectLatest { update(it.phase) } }
+        watch = scope.launch { graph.tunnel.state.collectLatest { update(it.phase, it.viaRelay) } }
     }
 
     override fun onStopListening() {
@@ -42,7 +43,7 @@ class VpnTileService : TileService() {
         super.onDestroy()
     }
 
-    private fun update(phase: TunnelPhase) {
+    private fun update(phase: TunnelPhase, viaRelay: Boolean) {
         val tile = qsTile ?: return
         tile.state = when (phase) {
             TunnelPhase.Up, TunnelPhase.Starting -> Tile.STATE_ACTIVE
@@ -50,13 +51,7 @@ class VpnTileService : TileService() {
         }
         tile.label = "marshmelloVPN"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = when (phase) {
-                TunnelPhase.Up -> "Collegata"
-                TunnelPhase.Starting -> "Mi collego…"
-                TunnelPhase.Stopping -> "Mi scollego…"
-                TunnelPhase.Error -> "Problema"
-                TunnelPhase.Off -> "Spenta"
-            }
+            tile.subtitle = PlanciaText.tileText(phase, viaRelay)
         }
         tile.updateTile()
     }
