@@ -34,14 +34,20 @@ data class RelayPath(
             return first.takeIf { it.type() != Proxy.Type.DIRECT && it.address() is InetSocketAddress }
         }
 
+        /** Il nome da cercare per [url] con [proxy]: il proxy se c'è, se no il server del relay; null se è già un IPv4. */
+        fun hostToResolve(url: String, proxy: Proxy?): String? =
+            host(url, proxy)?.takeIf { !IpText.isIpv4(it) }?.lowercase()
+
+        private fun host(url: String, proxy: Proxy?): String? =
+            (if (proxy != null) (proxy.address() as? InetSocketAddress)?.hostString else RelayUrl.host(url))?.takeIf { it.isNotEmpty() }
+
         /**
          * La strada per [url] con [proxy]. Senza proxy si risolve il nome del server del relay, con il proxy solo quello
-         * del proxy. [resolve] dà un IPv4 o null (nell'app: il DNS delle reti vere, al massimo 3 s); un IPv4 scritto come
-         * numero non si cerca. Se non si trova, il client prova comunque col nome.
+         * del proxy ([hostToResolve]). [resolve] dà un IPv4 o null (nell'app: il DNS delle reti vere, al massimo 3 s); un
+         * IPv4 scritto come numero non si cerca. Se non si trova, il client prova comunque col nome.
          */
         fun plan(url: String, proxy: Proxy?, resolve: (String) -> String?): RelayPath {
-            val host = if (proxy != null) (proxy.address() as? InetSocketAddress)?.hostString else RelayUrl.host(url)
-            if (host.isNullOrEmpty()) return RelayPath(proxy = proxy)
+            val host = host(url, proxy) ?: return RelayPath(proxy = proxy)
             if (IpText.isIpv4(host)) return RelayPath(proxy = proxy, excludedIp = host)
             val ip = runCatching { resolve(host) }.getOrNull()?.takeIf { IpText.isIpv4(it) }
                 ?: return RelayPath(proxy = proxy)

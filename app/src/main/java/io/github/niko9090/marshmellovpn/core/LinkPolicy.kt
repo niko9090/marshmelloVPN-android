@@ -44,11 +44,8 @@ object LinkPolicy {
     /** Modo conosciuto ma nessun handshake da così tanto: il tunnel non risponde più (come «Server non raggiungibile»). */
     const val SILENCE_MS = 300_000L
 
-    /** Col relay in uso, quanto devono restare diverse le reti locali prima di riprovare l'UDP (`NetworkChangeDelay`). */
+    /** Quanto devono restare diverse le reti locali prima di scegliere di nuovo (`NetworkChangeDelay`), con ogni modo. */
     const val NETWORK_CHANGE_DELAY_MS = 6_000L
-
-    /** Senza relay, quanto si lascia assestare la rete dopo un callback (come nella 1.0.2). */
-    const val NETWORK_SETTLE_MS = 2_000L
 
     /** Riapertura del WebSocket caduto: dopo 1, 2, 5 e poi 15 secondi al massimo. */
     private val RECONNECT_MS = longArrayOf(1_000, 2_000, 5_000, 15_000)
@@ -124,8 +121,9 @@ object LinkPolicy {
     fun shouldStartOver(handshakeSeen: Boolean, sinceHandshakeMs: Long?, keepalive: Boolean): Boolean =
         handshakeSeen && keepalive && sinceHandshakeMs != null && sinceHandshakeMs >= SILENCE_MS
 
-    /** Quanto aspettare dopo un cambio delle reti locali prima di decidere: col relay in uso [NETWORK_CHANGE_DELAY_MS]. */
-    fun networkDelay(mode: LinkMode): Long = if (mode == LinkMode.Relay) NETWORK_CHANGE_DELAY_MS else NETWORK_SETTLE_MS
+    /** Quanto aspettare dopo un cambio delle reti locali prima di decidere: [NETWORK_CHANGE_DELAY_MS] con qualsiasi modo. */
+    @Suppress("UNUSED_PARAMETER")
+    fun networkDelay(mode: LinkMode): Long = NETWORK_CHANGE_DELAY_MS
 
     /**
      * Reti locali cambiate davvero: si ricomincia dal primo modo ([first]) e il profilo si rimette su (1,5 s di VPN
@@ -148,6 +146,20 @@ object LinkPolicy {
     /** Il relay si può provare: il server non ha risposto 404/400/426 ([unsupportedAt]), o è passata un'ora. */
     fun relayAvailable(unsupportedAt: Long?, now: Long): Boolean = unsupportedAt == null || now - unsupportedAt >= RELAY_RETRY_MS
 
+    /**
+     * Il 404/400/426 era arrivato su altre reti locali ([refusedOn], chiave delle reti come nella 1.0.2): si dimentica
+     * anche se il cambio di rete è avvenuto con la VPN spenta o in errore (si controlla all'accensione).
+     */
+    fun forgetRefusal(refusedOn: String?, currentNetworks: String): Boolean = refusedOn != null && refusedOn != currentNetworks
+
+    /**
+     * «Sempre via HTTPS» col relay di nuovo disponibile (per esempio dopo l'ora di esclusione) ma in UDP, anche con un
+     * handshake: si torna al relay. Al più un tentativo ogni [EndpointPolicy.SLOW_TOGGLE_MS] dall'ultimo verso il relay
+     * ([sinceRelayTryMs], null se mai), così un relay saltato (tutto il traffico senza IPv4) non riempie il registro.
+     */
+    fun backToRelay(alwaysRelay: Boolean, relayAvailable: Boolean, mode: LinkMode, sinceRelayTryMs: Long?): Boolean =
+        alwaysRelay && relayAvailable && mode != LinkMode.Relay && (sinceRelayTryMs == null || sinceRelayTryMs >= EndpointPolicy.SLOW_TOGGLE_MS)
+
     /** L'attesa prima di riaprire il WebSocket dopo [failures] cadute o tentativi falliti di fila (0 = la prima). */
     fun reconnectDelay(failures: Int): Long = RECONNECT_MS[failures.coerceIn(0, RECONNECT_MS.size - 1)]
 
@@ -159,12 +171,17 @@ object LinkPolicy {
     fun usefulConnection(receivedBinary: Boolean, openMs: Long): Boolean = receivedBinary || openMs >= USEFUL_OPEN_MS
 
     /**
-     * Il relay si può provare con queste reti del tunnel: con «tutto il traffico» (una rete /0) serve un IPv4 da togliere
-     * dalle rotte ([excludedIp], il server del relay o il proxy), altrimenti la connessione del relay entrerebbe nel
-     * tunnel stesso. Senza «tutto il traffico» il server è già fuori: si prova anche col nome.
+     * Il relay si può provare con queste reti del tunnel. Con un IPv4 da togliere dalle rotte ([excludedIp], il server
+     * del relay o il proxy) sì: [AllowedIps.without] lo toglie da qualsiasi rete che lo contiene. Senza, no se le reti
+     * coprono tutto IPv4 (0.0.0.0/0, oppure 0.0.0.0/1 e 128.0.0.0/1…) o contengono l'IPv4 noto del relay ([relayIp]):
+     * la connessione del relay entrerebbe nel tunnel stesso. Altrimenti il server è già fuori: si prova anche col nome.
      */
-    fun relayUsable(allowedIps: List<String>, excludedIp: String?): Boolean =
-        excludedIp != null || !VpnExit.hasAllTraffic(allowedIps.joinToString(", "))
+    fun relayUsable(allowedIps: List<String>, excludedIp: String?, relayIp: String?): Boolean = when {
+        excludedIp != null -> true
+        AllowedIps.coversAll(allowedIps) -> false
+        relayIp != null && AllowedIps.contains(allowedIps, relayIp) -> false
+        else -> true
+    }
 }
 
 /** Le reti del tunnel senza un indirizzo (il server del relay con «tutto il traffico»). */
@@ -193,6 +210,29 @@ object AllowedIps {
         return out
     }
 
+    /** Le reti IPv4 di [cidrs], messe insieme, coprono tutto IPv4 (IPv6 e testi non validi non contano). */
+    fun coversAll(cidrs: List<String>): Boolean {
+        val ranges = cidrs.mapNotNull { WireGuardConfig.parseCidr(it) }
+            .mapNotNull { c -> IpText.parseIpv4(c.ip)?.let { b -> toLong(b) and mask(c.prefix) to c.prefix } }
+            .map { (start, prefix) -> start to start + (1L shl (32 - prefix)) - 1 }
+            .sortedBy { it.first }
+        var next = 0L
+        for ((start, end) in ranges) {
+            if (start > next) return false
+            if (end + 1 > next) next = end + 1
+            if (next > MAX_IPV4) return true
+        }
+        return next > MAX_IPV4
+    }
+
+    /** Una delle reti IPv4 di [cidrs] contiene [ip]. */
+    fun contains(cidrs: List<String>, ip: String): Boolean {
+        val target = IpText.parseIpv4(ip)?.let { toLong(it) } ?: return false
+        return cidrs.mapNotNull { WireGuardConfig.parseCidr(it) }.any { IpText.parseIpv4(it.ip) != null && contains(it, target) }
+    }
+
+    private const val MAX_IPV4 = 0xFFFFFFFFL
+
     private fun contains(cidr: Cidr, ip: Long): Boolean {
         val m = mask(cidr.prefix)
         return (toLong(IpText.parseIpv4(cidr.ip)!!) and m) == (ip and m)
@@ -209,8 +249,8 @@ object AllowedIps {
 object LinkText {
     const val SILENCE = "Il server non risponde da 5 minuti: scelgo di nuovo il collegamento dall'inizio."
     const val NETWORK_CHANGED = "La rete è cambiata: scelgo di nuovo il collegamento dall'inizio."
-    const val RELAY_SKIPPED = "Tutto il traffico passa dal tunnel e non so l'IPv4 del server del collegamento via HTTPS " +
-        "(o del proxy): per questo tentativo niente collegamento via HTTPS."
+    const val RELAY_SKIPPED = "Le reti del tunnel prenderebbero anche il collegamento via HTTPS e non so l'IPv4 del suo " +
+        "server (o del proxy): per questo tentativo niente collegamento via HTTPS."
 
     /** Il server (o un proxy in mezzo) ha risposto 404, 400 o 426 al relay: non si afferma che il server è vecchio. */
     fun noRelay(httpCode: Int): String =

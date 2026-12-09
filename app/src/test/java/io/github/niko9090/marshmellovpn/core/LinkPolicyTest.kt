@@ -139,9 +139,10 @@ class LinkPolicyTest {
 
     @Test
     fun `rete cambiata - 6 secondi col relay, poi di nuovo dall'UDP`() {
+        // 6 s (NetworkChangeDelay del documento) con qualsiasi modo.
         assertEquals(6_000L, LinkPolicy.networkDelay(Relay))
-        assertEquals(2_000L, LinkPolicy.networkDelay(Public))
-        assertEquals(2_000L, LinkPolicy.networkDelay(Lan))
+        assertEquals(6_000L, LinkPolicy.networkDelay(Public))
+        assertEquals(6_000L, LinkPolicy.networkDelay(Lan))
         // Si ricomincia dal primo modo e il profilo si rimette su: dal relay all'UDP, fra casa e pubblico…
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Public, relayPathChanged = false))
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Lan, first = Public, relayPathChanged = false))
@@ -179,10 +180,48 @@ class LinkPolicyTest {
     @Test
     fun `tutto il traffico senza un IPv4 da togliere dalle rotte - il relay si salta`() {
         // Con 0.0.0.0/0 la connessione del relay entrerebbe nel tunnel stesso.
-        assertFalse(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "0.0.0.0/0"), excludedIp = null))
-        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "0.0.0.0/0"), excludedIp = "203.0.113.5"))
-        // Senza «tutto il traffico» il server è già fuori dal tunnel: si prova anche col nome.
-        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "192.168.1.0/24"), excludedIp = null))
+        assertFalse(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "0.0.0.0/0"), excludedIp = null, relayIp = null))
+        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "0.0.0.0/0"), excludedIp = "203.0.113.5", relayIp = null))
+        // Anche con le due metà (0.0.0.0/1 e 128.0.0.0/1) o altre reti che insieme coprono tutto.
+        assertFalse(LinkPolicy.relayUsable(listOf("0.0.0.0/1", "128.0.0.0/1"), excludedIp = null, relayIp = null))
+        assertFalse(LinkPolicy.relayUsable(listOf("0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/2"), excludedIp = null, relayIp = null))
+        // Reti che contengono l'IPv4 noto del relay (per esempio la rete di casa nel tunnel).
+        assertFalse(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "192.168.1.0/24"), excludedIp = null, relayIp = "192.168.1.50"))
+        // Senza «tutto il traffico» e senza il relay nelle reti: si prova anche col nome.
+        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "192.168.1.0/24"), excludedIp = null, relayIp = null))
+        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "192.168.1.0/24"), excludedIp = null, relayIp = "203.0.113.5"))
+        assertTrue(LinkPolicy.relayUsable(listOf("0.0.0.0/1"), excludedIp = null, relayIp = "203.0.113.5"))
+    }
+
+    @Test
+    fun `reti che coprono tutto IPv4`() {
+        assertTrue(AllowedIps.coversAll(listOf("0.0.0.0/0")))
+        assertTrue(AllowedIps.coversAll(listOf("128.0.0.0/1", "10.66.0.0/24", "0.0.0.0/1")))
+        assertFalse(AllowedIps.coversAll(listOf("0.0.0.0/1")))
+        assertFalse(AllowedIps.coversAll(listOf("0.0.0.0/1", "128.0.0.0/2", "224.0.0.0/3")))
+        // IPv6 e testi non validi non contano.
+        assertFalse(AllowedIps.coversAll(listOf("::/0", "non valido")))
+        assertTrue(AllowedIps.contains(listOf("10.66.0.0/24", "192.168.1.0/24"), "192.168.1.50"))
+        assertFalse(AllowedIps.contains(listOf("10.66.0.0/24"), "192.168.1.50"))
+    }
+
+    @Test
+    fun `sempre via HTTPS - si torna al relay anche con un handshake in UDP`() {
+        // Per esempio dopo l'ora di esclusione: il relay di nuovo disponibile, ma si era su UDP con handshake.
+        assertTrue(LinkPolicy.backToRelay(alwaysRelay = true, relayAvailable = true, mode = Public, sinceRelayTryMs = null))
+        assertTrue(LinkPolicy.backToRelay(alwaysRelay = true, relayAvailable = true, mode = Lan, sinceRelayTryMs = 120_000))
+        // Non più di un tentativo ogni 2 minuti (il relay saltato con «tutto il traffico» non riempie il registro).
+        assertFalse(LinkPolicy.backToRelay(alwaysRelay = true, relayAvailable = true, mode = Public, sinceRelayTryMs = 119_999))
+        assertFalse(LinkPolicy.backToRelay(alwaysRelay = true, relayAvailable = true, mode = Relay, sinceRelayTryMs = null))
+        assertFalse(LinkPolicy.backToRelay(alwaysRelay = true, relayAvailable = false, mode = Public, sinceRelayTryMs = null))
+        assertFalse(LinkPolicy.backToRelay(alwaysRelay = false, relayAvailable = true, mode = Public, sinceRelayTryMs = null))
+    }
+
+    @Test
+    fun `server senza relay - si dimentica anche se la rete è cambiata a VPN spenta`() {
+        assertTrue(LinkPolicy.forgetRefusal(refusedOn = "wifi-ufficio", currentNetworks = "5g"))
+        assertFalse(LinkPolicy.forgetRefusal(refusedOn = "wifi-ufficio", currentNetworks = "wifi-ufficio"))
+        assertFalse(LinkPolicy.forgetRefusal(refusedOn = null, currentNetworks = "5g"))
     }
 
     @Test
@@ -254,7 +293,7 @@ class LinkPolicyTest {
             LinkText.noRelay(404),
         )
         assertEquals(
-            "Tutto il traffico passa dal tunnel e non so l'IPv4 del server del collegamento via HTTPS (o del proxy): " +
+            "Le reti del tunnel prenderebbero anche il collegamento via HTTPS e non so l'IPv4 del suo server (o del proxy): " +
                 "per questo tentativo niente collegamento via HTTPS.",
             LinkText.RELAY_SKIPPED,
         )

@@ -61,6 +61,14 @@ class RelayPathTest {
     }
 
     @Test
+    fun `il nome da cercare - il server senza proxy, il proxy con il proxy, niente se è un numero`() {
+        assertEquals("vpn.example.com", RelayPath.hostToResolve(url, proxy = null))
+        assertEquals("proxy.example.com", RelayPath.hostToResolve(url, proxy))
+        assertNull(RelayPath.hostToResolve("wss://203.0.113.7:8443/v1/vpn/relay", proxy = null))
+        assertNull(RelayPath.hostToResolve(url, Proxy(Proxy.Type.HTTP, InetSocketAddress("10.0.0.9", 8080))))
+    }
+
+    @Test
     fun `col proxy - si risolve solo il proxy, ed è lui che esce dalle rotte`() {
         val asked = mutableListOf<String>()
         val path = RelayPath.plan(url, proxy) { asked += it; "10.0.0.8" }
