@@ -1,5 +1,6 @@
 package io.github.niko9090.marshmellovpn.core
 
+import okhttp3.Dns
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -10,6 +11,7 @@ import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -23,8 +25,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.ProxySelector
+import java.net.Proxy
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.security.cert.X509Certificate
 import java.util.Collections
@@ -64,14 +67,21 @@ class WebSocketRelayBridgeTest {
     /** Le attese chieste dal ponte prima di riaprire il WebSocket (il numero di cadute di fila). */
     private val delays = Collections.synchronizedList(mutableListOf<Int>())
 
-    /** Il lato del server: i messaggi ricevuti e il WebSocket per rispondere. */
-    private class ServerSide : WebSocketListener() {
+    /** L'ora del ponte (per i 30 s di una connessione utile). */
+    @Volatile private var clock = 0L
+
+    /**
+     * Il lato del server: i messaggi ricevuti e il WebSocket per rispondere. [cut]: come un firewall che lascia passare
+     * TLS e upgrade e poi taglia, chiude appena aperto.
+     */
+    private class ServerSide(private val cut: Boolean = false) : WebSocketListener() {
         val binary = LinkedBlockingQueue<ByteArray>()
         val opened = LinkedBlockingQueue<WebSocket>()
         val closing = LinkedBlockingQueue<Int>()
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             opened.add(webSocket)
+            if (cut) webSocket.close(1001, "taglio")
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -99,9 +109,24 @@ class WebSocketRelayBridgeTest {
     private fun upgrade(side: ServerSide) =
         MockResponse().withWebSocketUpgrade(side).setHeader("Sec-WebSocket-Protocol", RelayUrl.SUBPROTOCOL)
 
-    private fun bridge(url: String = "ws://127.0.0.1:${server.port}${RelayUrl.PATH}", delayMs: Long = 100, host: String? = null, ip: String? = null) =
-        WebSocketRelayBridge(url, RelayHttp.client(host, ip), listener, reconnectDelay = { failures -> delays.add(failures); delayMs })
-            .also { bridges.add(it) }
+    private fun bridge(
+        url: String = "ws://127.0.0.1:${server.port}${RelayUrl.PATH}",
+        delayMs: Long = 100,
+        path: RelayPath = RelayPath(),
+        fallback: Dns = Dns.SYSTEM,
+    ) = WebSocketRelayBridge(
+        url, RelayHttp.client(path, fallback), listener,
+        reconnectDelay = { failures -> delays.add(failures); delayMs },
+        now = { clock },
+    ).also { bridges.add(it) }
+
+    private fun dns(lookup: (String) -> List<InetAddress>) = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = lookup(hostname)
+    }
+
+    /** Un datagramma con l'aspetto di WireGuard: tipo 1-4, tre byte a zero, almeno 32 byte. */
+    private fun wgPacket(type: Int, size: Int, fill: Int = 0): ByteArray =
+        ByteArray(size) { i -> if (i == 0) type.toByte() else if (i < 4) 0 else (fill + i).toByte() }
 
     /** Il «WireGuard» del telefono: un socket UDP su 127.0.0.1. */
     private fun wireGuard(): DatagramSocket =
@@ -152,7 +177,7 @@ class WebSocketRelayBridgeTest {
 
         // Un datagramma di WireGuard diventa un messaggio binario…
         val wg = wireGuard()
-        val handshake = ByteArray(148) { it.toByte() }
+        val handshake = wgPacket(1, 148)
         wg.sendTo(port, handshake)
         assertArrayEquals(handshake, side.binary.poll(5, TimeUnit.SECONDS))
 
@@ -181,15 +206,15 @@ class WebSocketRelayBridgeTest {
         bridge.connect()
         assertEquals("aperto", next())
         val wg = wireGuard()
-        wg.sendTo(port, ByteArray(RelayBridge.MAX_MESSAGE + 1))
-        wg.sendTo(port, ByteArray(RelayBridge.MAX_MESSAGE) { 7 })
+        wg.sendTo(port, wgPacket(4, RelayBridge.MAX_MESSAGE + 1))
+        wg.sendTo(port, wgPacket(4, RelayBridge.MAX_MESSAGE))
         val first = side.binary.poll(5, TimeUnit.SECONDS)!!
         assertEquals(RelayBridge.MAX_MESSAGE, first.size)
         assertNull(side.binary.poll(300, TimeUnit.MILLISECONDS))
     }
 
     @Test
-    fun `le risposte vanno a chi ha scritto per ultimo`() {
+    fun `le risposte vanno a chi ha scritto per ultimo, se ha l'aspetto di WireGuard`() {
         val side = ServerSide()
         server.enqueue(upgrade(side))
         server.start()
@@ -201,13 +226,32 @@ class WebSocketRelayBridgeTest {
         // GoBackend riacceso (un cambio di profilo) scrive da un'altra porta: le risposte la seguono.
         val old = wireGuard()
         val new = wireGuard()
-        old.sendTo(port, byteArrayOf(1))
+        old.sendTo(port, wgPacket(4, 32, fill = 1))
         assertNotNull(side.binary.poll(5, TimeUnit.SECONDS))
-        new.sendTo(port, byteArrayOf(2))
+        new.sendTo(port, wgPacket(4, 32, fill = 2))
         assertNotNull(side.binary.poll(5, TimeUnit.SECONDS))
+        // Un'altra app che scrive sulla porta del ponte non dirotta le risposte, e il suo datagramma non parte.
+        val other = wireGuard()
+        other.sendTo(port, ByteArray(64) { 0x45 })
+        other.sendTo(port, wgPacket(5, 64))
+        other.sendTo(port, wgPacket(1, 31))
+        assertNull(side.binary.poll(300, TimeUnit.MILLISECONDS))
         ws.send(byteArrayOf(9).toByteString())
         assertArrayEquals(byteArrayOf(9), new.receiveBytes())
         assertTrue(old.nothing())
+        assertTrue(other.nothing())
+    }
+
+    @Test
+    fun `aspetto di WireGuard - tipo 1-4, tre byte a zero, almeno 32 byte`() {
+        for (type in 1..4) assertTrue(RelayBridge.looksLikeWireGuard(wgPacket(type, 32), 32))
+        assertTrue(RelayBridge.looksLikeWireGuard(wgPacket(1, 148), 148))
+        assertFalse(RelayBridge.looksLikeWireGuard(wgPacket(0, 64), 64))
+        assertFalse(RelayBridge.looksLikeWireGuard(wgPacket(5, 64), 64))
+        assertFalse(RelayBridge.looksLikeWireGuard(wgPacket(4, 31), 31))
+        assertFalse(RelayBridge.looksLikeWireGuard(wgPacket(4, 64).also { it[2] = 1 }, 64))
+        // Conta la lunghezza ricevuta, non quella del buffer.
+        assertFalse(RelayBridge.looksLikeWireGuard(wgPacket(4, 64), 20))
     }
 
     @Test
@@ -237,10 +281,11 @@ class WebSocketRelayBridgeTest {
         bridge.open()
         bridge.connect()
         assertEquals("problema", next())
-        assertEquals("problema", next())
-        assertEquals("aperto", next())
-        // Due tentativi falliti di fila: la prima attesa e la seconda (1 s e 2 s nell'app).
+        assertNotNull(side.opened.poll(5, TimeUnit.SECONDS))
+        // Due tentativi falliti di fila: la prima attesa e la seconda (1 s e 2 s nell'app), e una riga sola nel registro
+        // (l'apertura si dirà al primo messaggio utile).
         assertEquals(listOf(0, 1), delays.toList())
+        assertNull(events.poll(300, TimeUnit.MILLISECONDS))
     }
 
     @Test
@@ -256,18 +301,99 @@ class WebSocketRelayBridgeTest {
         assertEquals("aperto", next())
         val ws = first.opened.poll(5, TimeUnit.SECONDS)!!
         val wg = wireGuard()
+        // Una connessione utile: passa un handshake e arriva la risposta.
+        wg.sendTo(port, wgPacket(1, 148))
+        assertNotNull(first.binary.poll(5, TimeUnit.SECONDS))
+        ws.send(wgPacket(2, 92).toByteString())
+        assertArrayEquals(wgPacket(2, 92), wg.receiveBytes())
 
         ws.close(1001, "riavvio")
         assertEquals("problema", next())
         // Caduto: questo datagramma si perde (WireGuard ritrasmette da solo).
-        wg.sendTo(port, byteArrayOf(1))
-        assertEquals("aperto", next())
-        wg.sendTo(port, byteArrayOf(2))
-        assertArrayEquals(byteArrayOf(2), second.binary.poll(5, TimeUnit.SECONDS))
+        wg.sendTo(port, wgPacket(4, 32, fill = 1))
+        val ws2 = second.opened.poll(5, TimeUnit.SECONDS)!!
+        val until = System.currentTimeMillis() + 5_000
+        var got: ByteArray? = null
+        while (got == null && System.currentTimeMillis() < until) {
+            wg.sendTo(port, wgPacket(4, 32, fill = 2))
+            got = second.binary.poll(50, TimeUnit.MILLISECONDS)
+        }
+        assertArrayEquals(wgPacket(4, 32, fill = 2), got)
         assertNull(first.binary.poll(200, TimeUnit.MILLISECONDS))
-        assertNull(second.binary.poll(200, TimeUnit.MILLISECONDS))
-        // Una sola caduta dopo un'apertura riuscita: la prima attesa (1 s nell'app).
+        // Riaperto: si dice al primo messaggio dal server, che lo rende utile.
+        assertNull(events.poll(200, TimeUnit.MILLISECONDS))
+        ws2.send(wgPacket(4, 32).toByteString())
+        assertEquals("aperto", next())
+        // Una sola caduta dopo una connessione utile: la prima attesa (1 s nell'app).
         assertEquals(listOf(0), delays.toList())
+    }
+
+    @Test
+    fun `aperto e subito tagliato - l'attesa cresce e il registro non si riempie`() {
+        val cut = List(3) { ServerSide(cut = true) }
+        val good = ServerSide()
+        cut.forEach { server.enqueue(upgrade(it)) }
+        server.enqueue(upgrade(good))
+        server.start()
+        val bridge = bridge(delayMs = 50)
+        val port = bridge.open()
+        bridge.connect()
+        assertEquals("aperto", next())
+        assertEquals("problema", next())
+        val ws = good.opened.poll(5, TimeUnit.SECONDS)!!
+        // Tre connessioni senza niente di utile: 1, 2 e 5 s nell'app, e solo le prime due righe nel registro.
+        assertEquals(listOf(0, 1, 2), delays.toList())
+        assertNull(events.poll(200, TimeUnit.MILLISECONDS))
+        // Questa funziona (arriva un messaggio dal server): si dice adesso, e alla caduta si riparte da 1 s.
+        val wg = wireGuard()
+        val until = System.currentTimeMillis() + 5_000
+        while (good.binary.poll(50, TimeUnit.MILLISECONDS) == null && System.currentTimeMillis() < until) wg.sendTo(port, wgPacket(1, 148))
+        ws.send(wgPacket(2, 92).toByteString())
+        assertArrayEquals(wgPacket(2, 92), wg.receiveBytes())
+        assertEquals("aperto", next())
+        server.enqueue(upgrade(ServerSide()))
+        ws.close(1001, "riavvio")
+        assertEquals("problema", next())
+        assertEquals(listOf(0, 1, 2, 0), delays.toList())
+    }
+
+    @Test
+    fun `aperto per 30 secondi - utile anche senza messaggi`() {
+        val good = ServerSide()
+        server.enqueue(upgrade(ServerSide(cut = true)))
+        server.enqueue(upgrade(ServerSide(cut = true)))
+        server.enqueue(upgrade(good))
+        server.start()
+        val bridge = bridge(delayMs = 50)
+        val port = bridge.open()
+        bridge.connect()
+        val ws = good.opened.poll(5, TimeUnit.SECONDS)!!
+        assertEquals(listOf(0, 1), delays.toList())
+        // Un datagramma arrivato al server vuol dire che il ponte ha già visto l'apertura (da WireGuard al server non
+        // rende utile la connessione: conta solo quello che arriva dal server).
+        val wg = wireGuard()
+        val until = System.currentTimeMillis() + 5_000
+        while (good.binary.poll(50, TimeUnit.MILLISECONDS) == null && System.currentTimeMillis() < until) wg.sendTo(port, wgPacket(4, 32))
+        server.enqueue(upgrade(ServerSide()))
+        clock += 30_000
+        ws.close(1001, "riavvio")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (delays.size < 3 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(listOf(0, 1, 0), delays.toList())
+    }
+
+    @Test
+    fun `errore inatteso nell'aprire il WebSocket - segnalato e si riprova, mai un'eccezione fuori`() {
+        val bridge = bridge(url = "non è un indirizzo", delayMs = 30)
+        bridge.open()
+        bridge.connect()
+        assertEquals("problema", next())
+        Thread.sleep(400)
+        // Riprova con le attese che crescono, senza una riga nuova a ogni giro.
+        val seen = delays.toList()
+        assertTrue(seen.toString(), seen.size >= 3)
+        assertEquals(seen.indices.toList(), seen)
+        assertNull(events.poll())
     }
 
     @Test
@@ -328,22 +454,49 @@ class WebSocketRelayBridgeTest {
         server.enqueue(upgrade(side))
         server.start()
         // vpn.example.com non esiste: il client usa l'IPv4 trovato all'accensione del relay.
-        val bridge = bridge(url = "wss://vpn.example.com:${server.port}${RelayUrl.PATH}", host = "vpn.example.com", ip = "127.0.0.1")
+        val bridge = bridge(
+            url = "wss://vpn.example.com:${server.port}${RelayUrl.PATH}",
+            path = RelayPath(pins = mapOf("vpn.example.com" to "127.0.0.1"), excludedIp = "127.0.0.1"),
+            fallback = dns { throw UnknownHostException(it) },
+        )
         val port = bridge.open()
         bridge.connect()
         assertEquals("aperto", next())
         val request = server.takeRequest()
         assertEquals("vpn.example.com:${server.port}", request.getHeader("Host"))
         val wg = wireGuard()
-        wg.sendTo(port, byteArrayOf(4, 2))
-        assertArrayEquals(byteArrayOf(4, 2), side.binary.poll(5, TimeUnit.SECONDS))
+        wg.sendTo(port, wgPacket(4, 40))
+        assertArrayEquals(wgPacket(4, 40), side.binary.poll(5, TimeUnit.SECONDS))
     }
 
     @Test
-    fun `client del relay - proxy di sistema e nessun controllo, solo lui`() {
-        val client = RelayHttp.client(null, null)
-        assertNull(client.proxy)
-        assertEquals(ProxySelector.getDefault(), client.proxySelector)
+    fun `col proxy - il nome del server non si risolve, si va dal proxy`() {
+        val side = ServerSide()
+        server.enqueue(upgrade(side))
+        server.start()
+        // MockWebServer fa da proxy HTTP (e da relay): il nome del proxy è già risolto, quello del server no.
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("proxy.example.com", server.port))
+        val asked = Collections.synchronizedList(mutableListOf<String>())
+        val bridge = bridge(
+            url = "ws://vpn.example.com:9${RelayUrl.PATH}",
+            path = RelayPath(proxy = proxy, pins = mapOf("proxy.example.com" to "127.0.0.1"), excludedIp = "127.0.0.1"),
+            fallback = dns { asked += it; throw UnknownHostException(it) },
+        )
+        bridge.open()
+        bridge.connect()
+        assertEquals("aperto", next())
+        val request = server.takeRequest()
+        assertTrue(request.requestLine, request.requestLine.contains("vpn.example.com:9${RelayUrl.PATH}"))
+        assertEquals(emptyList<String>(), asked.toList())
+    }
+
+    @Test
+    fun `client del relay - il proxy deciso prima e nessun controllo, solo lui`() {
+        // Il proxy di sistema per l'indirizzo si sceglie prima (RelayPath.proxyFor): il client usa proprio quello.
+        val client = RelayHttp.client(RelayPath())
+        assertEquals(Proxy.NO_PROXY, client.proxy)
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("proxy.example.com", 3128))
+        assertEquals(proxy, RelayHttp.client(RelayPath(proxy = proxy)).proxy)
         assertTrue(client.hostnameVerifier.verify("qualsiasi.example.com", null))
         // Una catena qualsiasi va bene (anche vuota): dentro passa solo WireGuard, già cifrato e autenticato.
         client.x509TrustManager!!.checkServerTrusted(arrayOf<X509Certificate>(), "ECDHE_ECDSA")

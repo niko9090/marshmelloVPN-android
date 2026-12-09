@@ -184,15 +184,19 @@ class WireGuardTest {
     }
 
     @Test
-    fun `chiave Relay non valida`() {
-        val errors = config().copy(relay = "ws://vpn.example.com:8443/v1/vpn/relay").validate()
-        assertEquals(1, errors.size)
-        assertTrue(errors[0], errors[0].startsWith("Relay deve essere un indirizzo wss://"))
+    fun `chiave Relay non valida - il profilo resta valido`() {
+        // Mai un profilo rifiutato (e niente UDP) per colpa del relay: la chiave si ignora e vale la regola dopo.
+        val bad = config().copy(relay = "ws://vpn.example.com:8443/v1/vpn/relay")
+        assertEquals(emptyList<String>(), bad.validate())
+        assertTrue(bad.isValid)
+        val conf = "[Interface]\nPrivateKey = ${bad.privateKey}\nAddress = 10.66.0.7/32\n\n[Peer]\nPublicKey = $serverKey\n" +
+            "Endpoint = vpn.example.com:51820\nRelay = ws://vpn.example.com:8443/v1/vpn/relay\nAllowedIPs = 10.66.0.0/24\n"
+        assertTrue(WireGuardConfig.parse(conf).isValid)
     }
 
     @Test
     fun `piano del tunnel col relay - endpoint sul ponte locale`() {
-        val p = TunnelPlan.build(config(), LinkMode.Relay, exit = false, relay = RelayRoute(localPort = 40123, serverIp = "203.0.113.5"))
+        val p = TunnelPlan.build(config(), LinkMode.Relay, exit = false, relay = RelayRoute(localPort = 40123, excludedIp = "203.0.113.5"))
         assertEquals("127.0.0.1:40123", p.endpoint)
         // Senza «tutto il traffico» il server del relay è già fuori dal tunnel: le reti restano quelle.
         assertEquals("10.66.0.0/24", p.allowedIPs)
@@ -215,7 +219,8 @@ class WireGuardTest {
         // Un profilo .conf con 0.0.0.0/0 (uscita spenta) vale lo stesso.
         val conf = TunnelPlan.build(config().copy(allowedIPs = "0.0.0.0/0"), LinkMode.Relay, exit = false, relay = RelayRoute(40123, "203.0.113.5"))
         assertEquals(32, WireGuardConfig.splitList(conf.allowedIPs).size)
-        // IPv4 del server non trovato: le rotte non cambiano (la connessione del relay è un tentativo come gli altri).
+        // IPv4 da togliere non trovato: il piano lascia le rotte (con tutto il traffico il relay poi non si prova:
+        // LinkPolicy.relayUsable).
         val unknown = TunnelPlan.build(config(), LinkMode.Relay, exit = true, relay = RelayRoute(40123, null))
         assertTrue(VpnExit.hasAllTraffic(unknown.allowedIPs))
     }

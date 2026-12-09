@@ -14,10 +14,11 @@ enum class LinkMode {
 
 /**
  * Il relay in uso per il profilo da dare a GoBackend: la porta del ponte locale (l'endpoint del peer diventa
- * `127.0.0.1:porta`) e l'IPv4 del server del relay, che con «tutto il traffico» esce dalle rotte del tunnel (null se
- * non si è trovato: allora le rotte restano quelle).
+ * `127.0.0.1:porta`) e l'IPv4 da togliere dalle rotte del tunnel ([RelayPath.excludedIp]: il server del relay, o il
+ * proxy se si passa da un proxy). Null se non si è trovato: allora le rotte restano quelle, ma con «tutto il traffico»
+ * il relay non si prova ([LinkPolicy.relayUsable]).
  */
-data class RelayRoute(val localPort: Int, val serverIp: String?)
+data class RelayRoute(val localPort: Int, val excludedIp: String?)
 
 /**
  * L'ordine dei tentativi e la rete di sicurezza col collegamento di riserva via HTTPS (documento «VPN via HTTPS», regole
@@ -30,6 +31,8 @@ data class RelayRoute(val localPort: Int, val serverIp: String?)
  * - Il primo handshake rende «conosciuto» il modo: si resta lì finché la rete non cambia o il server non risponde da
  *   5 minuti; allora si sceglie di nuovo dall'inizio.
  * - Senza relay (server vecchio, vedi [serverWithoutRelay]) l'ordine resta quello della 1.0.2.
+ * - Con le reti locali cambiate il profilo si rimette su solo cambiando modo: nello stesso modo in UDP WireGuard fa il
+ *   roaming da solo ([reapplyAfterNetworkChange]).
  */
 object LinkPolicy {
     /** Un tentativo in UDP senza handshake (`SwitchTimeout`). */
@@ -49,6 +52,12 @@ object LinkPolicy {
 
     /** Riapertura del WebSocket caduto: dopo 1, 2, 5 e poi 15 secondi al massimo. */
     private val RECONNECT_MS = longArrayOf(1_000, 2_000, 5_000, 15_000)
+
+    /** Una connessione del ponte aperta almeno così a lungo è stata utile anche senza messaggi. */
+    const val USEFUL_OPEN_MS = 30_000L
+
+    /** Dopo «server senza relay» (forse un proxy aziendale) si riprova comunque dopo un'ora, o al cambio di rete. */
+    const val RELAY_RETRY_MS = 3_600_000L
 
     /**
      * L'ordine dei tentativi.
@@ -119,21 +128,41 @@ object LinkPolicy {
     fun networkDelay(mode: LinkMode): Long = if (mode == LinkMode.Relay) NETWORK_CHANGE_DELAY_MS else NETWORK_SETTLE_MS
 
     /**
-     * Reti locali cambiate davvero: si sceglie di nuovo dall'inizio e il primo modo si rimette su, anche se è quello di
-     * adesso, perché solo un handshake nuovo dice se la rete nuova lo lascia passare (per esempio dal 5G al Wi-Fi di
-     * un'azienda che blocca WireGuard). Il relay con «sempre via HTTPS» resta: il ponte si ricollega da solo.
+     * Reti locali cambiate davvero: si sceglie di nuovo dall'inizio ([first]), ma il profilo si rimette su (1,5 s di VPN
+     * spenta) solo se il modo cambia: dal relay all'UDP, fra l'endpoint di casa e quello pubblico. Nello stesso modo in
+     * UDP WireGuard fa il roaming da solo. Relay → relay («sempre via HTTPS»): il ponte si ricollega da solo, salvo
+     * [relayPathChanged] (un proxy o un IPv4 diversi sulla rete nuova: cambiano le rotte o il ponte).
      */
-    fun restartsAfterNetworkChange(current: LinkMode, first: LinkMode): Boolean = !(current == LinkMode.Relay && first == LinkMode.Relay)
+    fun reapplyAfterNetworkChange(current: LinkMode, first: LinkMode, relayPathChanged: Boolean): Boolean =
+        current != first || (current == LinkMode.Relay && relayPathChanged)
 
     /**
-     * Il server non ha il relay: 404, oppure 400 o 426 all'upgrade. Per il resto della sessione dell'app il relay non si
-     * prova più. Gli altri codici (429 occupato, 503 VPN spenta, 502 di Caddy) e gli errori di rete o TLS sono tentativi
-     * falliti come gli altri.
+     * Il server non ha risposto al relay: 404, oppure 400 o 426 all'upgrade. Può essere un server vecchio o un proxy
+     * aziendale: il relay non si prova per un'ora o fino al cambio di rete ([relayAvailable]). Gli altri codici (429
+     * occupato, 503 VPN spenta, 502 di Caddy) e gli errori di rete o TLS sono tentativi falliti come gli altri.
      */
     fun serverWithoutRelay(httpCode: Int): Boolean = httpCode == 404 || httpCode == 400 || httpCode == 426
 
+    /** Il relay si può provare: il server non ha risposto 404/400/426 ([unsupportedAt]), o è passata un'ora. */
+    fun relayAvailable(unsupportedAt: Long?, now: Long): Boolean = unsupportedAt == null || now - unsupportedAt >= RELAY_RETRY_MS
+
     /** L'attesa prima di riaprire il WebSocket dopo [failures] cadute o tentativi falliti di fila (0 = la prima). */
     fun reconnectDelay(failures: Int): Long = RECONNECT_MS[failures.coerceIn(0, RECONNECT_MS.size - 1)]
+
+    /**
+     * Una connessione del ponte è stata utile (e l'attesa riparte da 1 s) se ha portato almeno un messaggio binario dal
+     * server o è rimasta aperta [USEFUL_OPEN_MS]. Un firewall che lascia passare TLS e upgrade e poi taglia non lo è:
+     * l'attesa continua a crescere (1, 2, 5, 15 s) invece di riaprire ogni secondo per sempre.
+     */
+    fun usefulConnection(receivedBinary: Boolean, openMs: Long): Boolean = receivedBinary || openMs >= USEFUL_OPEN_MS
+
+    /**
+     * Il relay si può provare con queste reti del tunnel: con «tutto il traffico» (una rete /0) serve un IPv4 da togliere
+     * dalle rotte ([excludedIp], il server del relay o il proxy), altrimenti la connessione del relay entrerebbe nel
+     * tunnel stesso. Senza «tutto il traffico» il server è già fuori: si prova anche col nome.
+     */
+    fun relayUsable(allowedIps: List<String>, excludedIp: String?): Boolean =
+        excludedIp != null || !VpnExit.hasAllTraffic(allowedIps.joinToString(", "))
 }
 
 /** Le reti del tunnel senza un indirizzo (il server del relay con «tutto il traffico»). */
@@ -176,9 +205,17 @@ object AllowedIps {
 
 /** Le righe del registro sul collegamento (logcat, etichetta «marshmelloVPN»). */
 object LinkText {
-    const val NO_RELAY = "Il server non ha il collegamento via HTTPS: aggiornalo."
     const val SILENCE = "Il server non risponde da 5 minuti: scelgo di nuovo il collegamento dall'inizio."
     const val NETWORK_CHANGED = "La rete è cambiata: scelgo di nuovo il collegamento dall'inizio."
+    const val RELAY_SKIPPED = "Tutto il traffico passa dal tunnel e non so l'IPv4 del server del collegamento via HTTPS " +
+        "(o del proxy): per questo tentativo niente collegamento via HTTPS."
+
+    /** Il server (o un proxy in mezzo) ha risposto 404, 400 o 426 al relay: non si afferma che il server è vecchio. */
+    fun noRelay(httpCode: Int): String =
+        "Il server non ha risposto al collegamento via HTTPS (HTTP $httpCode): se non è aggiornato, va aggiornato."
+
+    /** La chiave `Relay` del profilo non è valida: si ignora (vale la regola dopo, [RelayUrl.choose]). */
+    fun invalidRelayKey(key: String): String = "La chiave Relay del profilo non è un indirizzo wss:// ($key): la ignoro."
 
     /** Il modo in uso, al primo handshake. */
     fun up(mode: LinkMode, alwaysRelay: Boolean): String = when (mode) {

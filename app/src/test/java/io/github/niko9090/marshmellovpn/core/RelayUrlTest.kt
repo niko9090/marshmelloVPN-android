@@ -1,7 +1,9 @@
 package io.github.niko9090.marshmellovpn.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -62,6 +64,15 @@ class RelayUrlTest {
         // Una chiave non valida non ferma le altre regole.
         assertEquals("wss://vpn.example.com:8443/v1/vpn/relay", RelayUrl.choose("ws://x:1/", account, endpoint))
         assertNull(RelayUrl.choose("", "", ""))
+    }
+
+    @Test
+    fun `chiave Relay non valida - da segnalare una volta, poi si ignora`() {
+        assertTrue(RelayUrl.invalidKey("ws://vpn.example.com:8443/v1/vpn/relay"))
+        assertTrue(RelayUrl.invalidKey("non è un indirizzo"))
+        assertFalse(RelayUrl.invalidKey("wss://vpn.example.com:8443/v1/vpn/relay"))
+        assertFalse(RelayUrl.invalidKey(""))
+        assertFalse(RelayUrl.invalidKey("   "))
     }
 
     @Test

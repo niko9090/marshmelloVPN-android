@@ -12,7 +12,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.SocketAddress
+import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
@@ -24,17 +26,23 @@ import javax.net.ssl.X509TrustManager
 /**
  * Il ponte vero: [DatagramSocket] su 127.0.0.1 ↔ WebSocket di OkHttp verso [url], con il sottoprotocollo
  * [RelayUrl.SUBPROTOCOL]. Un datagramma = un messaggio binario. Se il WebSocket cade (o non si apre) si riapre dopo
- * [reconnectDelay] (1, 2, 5 e poi 15 s); intanto i datagrammi si scartano, WireGuard ritrasmette da solo. Con un server
- * senza relay ([LinkPolicy.serverWithoutRelay]) non si riprova più.
+ * [reconnectDelay] (1, 2, 5 e poi 15 s); l'attesa riparte da 1 s solo dopo una connessione utile
+ * ([LinkPolicy.usefulConnection]). Intanto i datagrammi si scartano, WireGuard ritrasmette da solo. Con un server che
+ * risponde 404/400/426 ([LinkPolicy.serverWithoutRelay]) non si riprova più.
+ *
+ * Nessun errore resta in silenzio: un'eccezione inattesa nei cicli del ponte si racconta ([RelayBridge.Listener.onProblem])
+ * e il ciclo riparte dopo l'attesa; [connect] non lancia mai.
  *
  * @param client di solito [RelayHttp.client]
  * @param reconnectDelay l'attesa dopo n cadute o tentativi falliti di fila (0 = la prima)
+ * @param now l'ora, per i 30 s di una connessione utile
  */
 class WebSocketRelayBridge(
     private val url: String,
     private val client: OkHttpClient,
     private val listener: RelayBridge.Listener,
     private val reconnectDelay: (Int) -> Long = LinkPolicy::reconnectDelay,
+    private val now: () -> Long = System::currentTimeMillis,
 ) : RelayBridge {
     private val lock = Any()
     @Volatile private var socket: DatagramSocket? = null
@@ -46,6 +54,8 @@ class WebSocketRelayBridge(
 
     /** Ogni WebSocket ha il suo numero: gli avvisi di quelli vecchi si ignorano. */
     private var generation = 0
+
+    /** Tentativi di fila senza una connessione utile: l'indice dell'attesa, e 0 = inizio di una serie (si racconta). */
     private var failures = 0
     private var wanted = false
     @Volatile private var closed = false
@@ -57,15 +67,24 @@ class WebSocketRelayBridge(
         check(!closed) { "ponte già chiuso" }
         socket?.let { return it.localPort }
         val s = DatagramSocket(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0))
+        try {
+            Thread({ readLoop(s) }, "relay-udp").apply { isDaemon = true }.start()
+        } catch (e: Throwable) {
+            // Nessun socket perso se l'avvio si ferma a metà.
+            s.close()
+            throw e
+        }
         socket = s
-        Thread({ readLoop(s) }, "relay-udp").apply { isDaemon = true }.start()
         s.localPort
     }
 
-    override fun connect() = synchronized(lock) {
-        if (closed || wanted) return
-        wanted = true
-        openWebSocket()
+    override fun connect() {
+        val problem = synchronized(lock) {
+            if (closed || wanted) return
+            wanted = true
+            openWebSocket()
+        }
+        tellProblem(problem)
     }
 
     override fun close() {
@@ -86,21 +105,38 @@ class WebSocketRelayBridge(
             socket = null
             timer = null
         }
-        ws?.close(1000, null)
-        if (pending !== ws) pending?.cancel()
+        runCatching { ws?.close(1000, null) }
+        if (pending !== ws) runCatching { pending?.cancel() }
         s?.close()
         t?.shutdownNow()
     }
 
-    /** Va chiamata col lucchetto. */
-    private fun openWebSocket() {
+    /**
+     * Va chiamata col lucchetto. Non lancia: un errore inatteso (per esempio un indirizzo che OkHttp rifiuta) si riprova
+     * dopo l'attesa, come una caduta, e restituisce il problema da raccontare (fuori dal lucchetto, [tellProblem]) se è il
+     * primo di una serie.
+     */
+    private fun openWebSocket(): String? {
         val gen = ++generation
-        val request = Request.Builder()
-            .url(url)
-            .header("Sec-WebSocket-Protocol", RelayUrl.SUBPROTOCOL)
-            .header("User-Agent", SyncClient.userAgent)
-            .build()
-        connecting = client.newWebSocket(request, Events(gen))
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Sec-WebSocket-Protocol", RelayUrl.SUBPROTOCOL)
+                .header("User-Agent", SyncClient.userAgent)
+                .build()
+            connecting = client.newWebSocket(request, Events(gen))
+            null
+        } catch (e: Exception) {
+            connecting = null
+            val first = failures == 0
+            scheduleReconnect()
+            if (first) "errore nel ponte: ${e.message ?: e.javaClass.simpleName}" else null
+        }
+    }
+
+    /** L'ascoltatore si chiama sempre fuori dal lucchetto del ponte (lui prende il suo: niente stallo con [RelaySwitch]). */
+    private fun tellProblem(reason: String?) {
+        if (reason != null) notify { listener.onProblem(reason) }
     }
 
     /** Dopo una caduta o un tentativo fallito: di nuovo fra un po'. Va chiamata col lucchetto. */
@@ -108,42 +144,76 @@ class WebSocketRelayBridge(
         val delay = reconnectDelay(failures++)
         val gen = generation
         val t = timer ?: Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relay-ws").apply { isDaemon = true } }.also { timer = it }
-        t.schedule({
-            synchronized(lock) {
-                if (!closed && wanted && gen == generation && open == null) openWebSocket()
-            }
-        }, delay, TimeUnit.MILLISECONDS)
+        try {
+            t.schedule({
+                val problem = synchronized(lock) {
+                    if (!closed && wanted && gen == generation && open == null) openWebSocket() else null
+                }
+                tellProblem(problem)
+            }, delay, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            // Solo col ponte che si chiude (timer già fermo).
+        }
+    }
+
+    /** L'ascoltatore non deve mai fermare un ciclo del ponte. */
+    private inline fun notify(block: () -> Unit) {
+        runCatching(block)
     }
 
     private fun readLoop(s: DatagramSocket) {
         val buf = ByteArray(65_535)
         val packet = DatagramPacket(buf, buf.size)
+        var errors = 0
         while (!s.isClosed) {
             try {
                 packet.setData(buf, 0, buf.size)
                 s.receive(packet)
-            } catch (_: Exception) {
-                if (s.isClosed) return
-                continue
+                errors = 0
+                forward(buf, packet.length, packet.socketAddress)
+            } catch (e: Exception) {
+                if (s.isClosed || closed) return
+                // Errore inatteso: si racconta (il primo di una serie) e si riprende dopo l'attesa, mai un giro a vuoto.
+                if (errors == 0) notify { listener.onProblem("errore nel ponte locale: ${e.message ?: e.javaClass.simpleName}") }
+                val wait = reconnectDelay(errors++)
+                try {
+                    Thread.sleep(wait)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            } catch (e: Throwable) {
+                // Un guasto grave (memoria finita): si segnala e il ponte smette di leggere; il tentativo fallirà come gli altri.
+                notify { listener.onProblem("guasto nel ponte locale: ${e.javaClass.simpleName}") }
+                return
             }
-            val length = packet.length
-            if (length !in 1..RelayBridge.MAX_MESSAGE) continue
-            lastPeer = packet.socketAddress
-            val ws = open ?: continue // caduto: si scarta, WireGuard ritrasmette
-            // Niente coda lunga dietro una rete lenta: meglio perdere un datagramma che ritardarli tutti.
-            if (ws.queueSize() > MAX_QUEUE) continue
-            ws.send(buf.toByteString(0, length))
         }
+    }
+
+    /** Un datagramma da WireGuard verso il relay. Solo quelli con l'aspetto di WireGuard contano e cambiano [lastPeer]. */
+    private fun forward(buf: ByteArray, length: Int, from: SocketAddress) {
+        if (length !in 1..RelayBridge.MAX_MESSAGE) return
+        if (!RelayBridge.looksLikeWireGuard(buf, length)) return
+        lastPeer = from
+        val ws = open ?: return // caduto: si scarta, WireGuard ritrasmette
+        // Niente coda lunga dietro una rete lenta: meglio perdere un datagramma che ritardarli tutti.
+        if (ws.queueSize() > MAX_QUEUE) return
+        ws.send(buf.toByteString(0, length))
     }
 
     private inner class Events(private val gen: Int) : WebSocketListener() {
         /** Questo WebSocket è già caduto: OkHttp può avvisare due volte (onClosed e onFailure). */
         private var finished = false
 
+        /** Se e quando si è aperto, se è stato utile, se la sua apertura è stata raccontata. Col lucchetto. */
+        private var opened = false
+        private var openedAt = 0L
+        private var useful = false
+        private var announced = false
+
         private fun current(): Boolean = !closed && gen == generation && !finished
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            val ok = synchronized(lock) {
+            val tell = synchronized(lock) {
                 if (!current()) {
                     webSocket.cancel()
                     return
@@ -151,19 +221,39 @@ class WebSocketRelayBridge(
                 // Il server conferma il sottoprotocollo; uno diverso non è il nostro relay.
                 val protocol = response.header("Sec-WebSocket-Protocol")
                 if (protocol != null && protocol != RelayUrl.SUBPROTOCOL) {
-                    false
+                    null
                 } else {
                     open = webSocket
                     connecting = null
-                    failures = 0
-                    true
+                    opened = true
+                    openedAt = now()
+                    // Si racconta solo all'inizio di una serie; dopo connessioni inutili, al primo messaggio.
+                    announced = failures == 0
+                    announced
                 }
             }
-            if (ok) listener.onConnected() else webSocket.close(1002, "sottoprotocollo")
+            when (tell) {
+                null -> webSocket.close(1002, "sottoprotocollo")
+                true -> notify { listener.onConnected() }
+                false -> Unit
+            }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (!current()) return
+            val tell = synchronized(lock) {
+                if (!current() || useful) {
+                    false
+                } else {
+                    // La connessione serve davvero: l'attesa riparte da 1 s e, se taceva, ora si racconta.
+                    useful = true
+                    failures = 0
+                    val wasSilent = !announced
+                    announced = true
+                    wasSilent
+                }
+            }
+            if (tell) notify { listener.onConnected() }
             val peer = lastPeer ?: return
             val s = socket ?: return
             if (bytes.size !in 1..RelayBridge.MAX_MESSAGE) return
@@ -174,7 +264,7 @@ class WebSocketRelayBridge(
         // I messaggi di testo si ignorano (onMessage con String non fa niente).
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(1000, null)
+            runCatching { webSocket.close(1000, null) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -192,21 +282,25 @@ class WebSocketRelayBridge(
                     connecting = null
                     true
                 }
-                if (unsupported) listener.onUnsupported(code)
+                if (unsupported) notify { listener.onUnsupported(code) }
                 return
             }
             dropped(if (code != null) "risposta HTTP $code" else (t.message ?: t.javaClass.simpleName))
         }
 
         private fun dropped(reason: String) {
-            synchronized(lock) {
+            val tell = synchronized(lock) {
                 if (!current()) return
                 finished = true
                 open = null
                 connecting = null
+                if (!useful && opened && LinkPolicy.usefulConnection(false, now() - openedAt)) failures = 0
+                // Solo la prima caduta di una serie si racconta.
+                val first = failures == 0
                 scheduleReconnect()
+                first
             }
-            listener.onProblem(reason)
+            if (tell) notify { listener.onProblem(reason) }
         }
     }
 
@@ -223,19 +317,26 @@ object RelayHttp {
     const val CONNECT_SECONDS = 10L
 
     /**
-     * Il client del relay, con il proxy di sistema se c'è (nessun `proxy` né `proxySelector`: quello di Android) e il
-     * nome del server nel TLS (SNI) e nell'Host. [host] e [ip]: l'IPv4 del server del relay trovato all'accensione del
-     * relay, lo stesso che esce dalle rotte del tunnel ([TunnelPlan]); gli altri nomi (per esempio il proxy) si
-     * risolvono come sempre.
+     * Il client del relay per la strada [path] decisa prima del tentativo: il proxy di sistema per l'indirizzo
+     * ([RelayPath.proxyFor]; nessuno: diretto), e i nomi già risolti ([RelayPath.pins]: il server del relay senza proxy,
+     * il proxy con il proxy), così il client si collega proprio all'IPv4 tolto dalle rotte del tunnel ([TunnelPlan]).
+     * Il nome del server va comunque nel TLS (SNI) e nell'Host. Gli altri nomi, o quelli non trovati, passano da
+     * [fallback] (nell'app il DNS delle reti vere, non quello del tunnel).
      */
-    fun client(host: String?, ip: String?): OkHttpClient {
-        val pinned = if (host != null) IpText.parseIpv4(ip)?.let { b -> InetAddress.getByAddress(host, ByteArray(4) { b[it].toByte() }) } else null
+    fun client(path: RelayPath, fallback: Dns = Dns.SYSTEM): OkHttpClient {
+        val pinned = path.pins.mapNotNull { (name, ip) ->
+            IpText.parseIpv4(ip)?.let { b -> name.lowercase() to InetAddress.getByAddress(name, ByteArray(4) { b[it].toByte() }) }
+        }.toMap()
         val dns = object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> =
-                if (pinned != null && hostname.equals(host, ignoreCase = true)) listOf(pinned) else Dns.SYSTEM.lookup(hostname)
+            override fun lookup(hostname: String): List<InetAddress> {
+                pinned[hostname.lowercase()]?.let { return listOf(it) }
+                val found = fallback.lookup(hostname)
+                if (found.isEmpty()) throw UnknownHostException(hostname)
+                return found
+            }
         }
         // Un client per ponte, ma con i thread e le connessioni in comune.
-        return shared.newBuilder().dns(dns).build()
+        return shared.newBuilder().proxy(path.proxy ?: Proxy.NO_PROXY).dns(dns).build()
     }
 
     private val shared: OkHttpClient by lazy {

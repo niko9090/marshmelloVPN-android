@@ -15,7 +15,6 @@ import io.github.niko9090.marshmellovpn.core.ExitState
 import io.github.niko9090.marshmellovpn.core.ExitVerdict
 import io.github.niko9090.marshmellovpn.core.ExitWatch
 import io.github.niko9090.marshmellovpn.core.HomeProbe
-import io.github.niko9090.marshmellovpn.core.IpText
 import io.github.niko9090.marshmellovpn.core.LateClose
 import io.github.niko9090.marshmellovpn.core.LateCloseVerdict
 import io.github.niko9090.marshmellovpn.core.LinkMode
@@ -23,6 +22,7 @@ import io.github.niko9090.marshmellovpn.core.LinkPolicy
 import io.github.niko9090.marshmellovpn.core.LinkText
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.RelayHttp
+import io.github.niko9090.marshmellovpn.core.RelayPath
 import io.github.niko9090.marshmellovpn.core.RelayRoute
 import io.github.niko9090.marshmellovpn.core.RelaySwitch
 import io.github.niko9090.marshmellovpn.core.RelayUrl
@@ -57,8 +57,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.Socket
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -95,15 +99,32 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Il modo applicato ha già avuto un handshake: è «conosciuto» e il registro l'ha già scritto. */
     @Volatile private var announced = false
 
-    /** L'indirizzo del relay per il profilo ([RelayUrl.forProfile]) e l'ultimo IPv4 trovato per ogni nome. */
+    /** L'indirizzo del relay per il profilo ([RelayUrl.forProfile]) e l'ultimo IPv4 trovato per ogni nome (in minuscolo). */
     @Volatile private var relayUrl: String? = null
     private val relayIps = ConcurrentHashMap<String, String>()
 
-    /** Il relay di questa sessione dell'app: se il server dice di non averlo, non si riprova fino al riavvio dell'app. */
+    /** La strada del client del relay trovata per ultima ([resolveRelay]) e quella del profilo applicato col relay. */
+    @Volatile private var relayPath: RelayPath? = null
+    @Volatile private var appliedRelayPath: RelayPath? = null
+
+    /** Il DNS delle reti vere del telefono, per i nomi che il client del relay non ha già risolti. */
+    private val realNetworksDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = networks.lookupAll(hostname)
+    }
+
+    /** La chiave `Relay` non valida già scritta nel registro (una volta sola). */
+    @Volatile private var warnedRelayKey: String? = null
+
+    /**
+     * Il relay di questa sessione dell'app: se il server risponde 404/400/426 non si riprova per un'ora o fino al cambio
+     * di rete. Il client cerca i nomi non già risolti col DNS delle reti vere, mai con quello del tunnel.
+     */
     private val relay = RelaySwitch(
-        newBridge = { url, ip, listener -> WebSocketRelayBridge(url, RelayHttp.client(RelayUrl.host(url), ip), listener) },
+        newBridge = { url, path, listener ->
+            WebSocketRelayBridge(url, RelayHttp.client(path, realNetworksDns), listener)
+        },
         log = ::log,
-        onServerWithoutRelay = { onServerWithoutRelay() },
+        onServerWithoutRelay = { code -> onServerWithoutRelay(code) },
     )
 
     /** Un handshake da questo istante in poi è una risposta al profilo attuale (preso prima di `setState`). */
@@ -204,6 +225,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 base = null
                 appliedConfig = null
                 appliedPlan = null
+                appliedRelayPath = null
                 relay.stop()
                 _state.value = TunnelSnapshot(TunnelPhase.Error, error = notice.text)
                 _exit.value = ExitState.Spenta
@@ -276,7 +298,13 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         val problems = config.validate()
         if (problems.isNotEmpty()) return fail(problems.first())
         base = config
+        // Una chiave Relay non valida non ferma niente: si ignora (una riga nel registro) e vale la regola dopo.
+        if (RelayUrl.invalidKey(profile.relay) && warnedRelayKey != profile.relay) {
+            warnedRelayKey = profile.relay
+            log(LinkText.invalidRelayKey(profile.relay))
+        }
         relayUrl = RelayUrl.forProfile(profile, store.serverUrl)
+        relayPath = null
         _state.value = TunnelSnapshot(TunnelPhase.Starting, profile.shortAddress)
         // R1: l'endpoint di casa solo se dimostrato (prova dal Wi-Fi, al massimo 3 s); la scelta vale per queste reti.
         val locals = networks.current()
@@ -284,8 +312,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         togglesWithoutHandshake = 0
         inside = provenHome(config, locals)
         val first = order(config).first()
-        // L'IPv4 del server del relay si cerca all'accensione, col tunnel ancora giù: serve subito solo con «sempre via
-        // HTTPS», altrimenti si cerca intanto e si tiene per quando servirà.
+        // La strada del relay (proxy, IPv4) si cerca all'accensione, col tunnel ancora giù, al massimo 3 s e mai sul thread
+        // principale: serve subito solo con «sempre via HTTPS», altrimenti si cerca intanto e si tiene per quando servirà.
         if (first == LinkMode.Relay) resolveRelay() else scope.launch { resolveRelay() }
         _state.update { it.copy(usingLan = first == LinkMode.Lan, viaRelay = first == LinkMode.Relay) }
         // Subito dopo un nostro spegnimento il servizio VPN vecchio di GoBackend può non essersi ancora chiuso: si aspetta,
@@ -329,6 +357,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         base = null
         appliedConfig = null
         appliedPlan = null
+        appliedRelayPath = null
         relay.stop()
         _state.value = TunnelSnapshot()
         _exit.value = ExitState.Spenta
@@ -362,7 +391,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
      */
     suspend fun setRelayAlways(on: Boolean): Unit = withContext(Dispatchers.IO) {
         store.relayAlways = on
-        if (on && !relay.available) _notices.tryEmit(LinkText.NO_RELAY)
+        if (on) relay.unsupportedCode?.let { _notices.tryEmit(LinkText.noRelay(it)) }
         val b = base ?: return@withContext
         if (!isUp) return@withContext
         val first = order(b).first()
@@ -376,11 +405,12 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     }
 
     /**
-     * Il server ha detto di non avere il relay ([RelaySwitch]): per il resto della sessione non si prova più, e se era in
-     * uso si passa subito al tentativo dopo. Con «sempre via HTTPS» lo si dice anche all'utente.
+     * Il server (o un proxy in mezzo) ha risposto 404/400/426 al relay ([RelaySwitch]): non si prova per un'ora o fino al
+     * cambio di rete, e se era in uso si passa subito al tentativo dopo. Con «sempre via HTTPS» lo si dice anche
+     * all'utente.
      */
-    private fun onServerWithoutRelay() {
-        if (store.relayAlways) _notices.tryEmit(LinkText.NO_RELAY)
+    private fun onServerWithoutRelay(httpCode: Int) {
+        if (store.relayAlways) _notices.tryEmit(LinkText.noRelay(httpCode))
         scope.launch {
             mutex.withLock {
                 val b = base ?: return@withLock
@@ -412,18 +442,30 @@ class TunnelManager(private val context: Context, private val store: Store, priv
      * profilo nuovo non sale si rimette quello di prima: un nostro cambio non lascia mai la VPN spenta.
      *
      * Col relay il ponte locale si apre prima (la sua porta va nel profilo) e il WebSocket parte solo col profilo su; se
-     * il profilo nuovo non sale, quello di prima ritrova il suo ponte ([RelaySwitch.rollback]).
+     * il profilo nuovo non sale, quello di prima ritrova il suo ponte ([RelaySwitch.rollback]). Con «tutto il traffico» e
+     * nessun IPv4 da togliere dalle rotte ([LinkPolicy.relayUsable]) il relay si salta per questo tentativo: una riga nel
+     * registro e il tentativo dopo ([LinkPolicy.afterRelayGone]).
      */
-    private fun apply(exit: Boolean, next: LinkMode = mode): String? {
+    private fun apply(exit: Boolean, requested: LinkMode = mode): String? {
         val b = base ?: return "Profilo mancante."
+        var next = requested
+        var path: RelayPath? = null
+        if (next == LinkMode.Relay) {
+            val url = relayUrl
+            path = url?.let { relayPath ?: quickRelayPath(it) }
+            val plain = WireGuardConfig.splitList(TunnelPlan.build(b, false, exit).allowedIPs)
+            if (path == null || !LinkPolicy.relayUsable(plain, path.excludedIp)) {
+                if (url != null) log(LinkText.RELAY_SKIPPED)
+                next = LinkPolicy.afterRelayGone(order(b, relayAllowed = true), order(b, relayAllowed = false))
+                path = null
+            }
+        }
         var prepared = false
         var committed = false
         return try {
-            val route = if (next == LinkMode.Relay) {
-                val url = relayUrl ?: return "Manca l'indirizzo del collegamento via HTTPS."
-                val ip = relayIp()
+            val route = if (next == LinkMode.Relay && path != null) {
                 prepared = true
-                RelayRoute(relay.prepare(url, ip), ip)
+                RelayRoute(relay.prepare(relayUrl!!, path), path.excludedIp)
             } else {
                 null
             }
@@ -452,6 +494,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             }
             relay.commit(relayApplied = next == LinkMode.Relay)
             committed = true
+            appliedRelayPath = if (next == LinkMode.Relay) path else null
             appliedConfig = config
             appliedPlan = plan
             mode = next
@@ -515,6 +558,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         base = null
         appliedConfig = null
         appliedPlan = null
+        appliedRelayPath = null
         relay.stop()
         val plan = VpnStop.afterLost(reason, tailscaleRestored = onStopped(false), wanted = store.vpnWanted)
         if (store.vpnWanted != plan.wanted) store.vpnWanted = plan.wanted
@@ -647,22 +691,28 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         )
 
     /**
-     * Cerca l'IPv4 del server del relay dalle reti vere ([LocalNetworks.resolveIpv4], al massimo 3 s) e lo tiene per il
-     * profilo col relay ([relayIp]); se non lo trova resta l'ultimo trovato.
+     * La strada del client del relay ([RelayPath]): il proxy di sistema per l'indirizzo e, col DNS delle reti vere
+     * ([LocalNetworks.resolveIpv4]), l'IPv4 del proxy o, senza proxy, del server. Al massimo 3 s, fuori dal lucchetto e
+     * mai sul thread principale; se non si trova, l'ultimo IPv4 trovato o il nome. Si tiene per il profilo col relay.
      */
-    private suspend fun resolveRelay(): String? {
-        val host = RelayUrl.host(relayUrl) ?: return null
-        val lookup = scope.async { runCatching { networks.resolveIpv4(host) }.getOrNull() }
-        val ip = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup.await() }
-        if (ip != null) relayIps[host] = ip
-        return relayIps[host]
+    private suspend fun resolveRelay(): RelayPath? {
+        val url = relayUrl ?: return null
+        val proxy = systemProxy(url)
+        val lookup = scope.async {
+            RelayPath.plan(url, proxy) { host ->
+                runCatching { networks.resolveIpv4(host) }.getOrNull()?.also { relayIps[host.lowercase()] = it }
+            }
+        }
+        val path = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup.await() } ?: RelayPath.plan(url, proxy) { relayIps[it.lowercase()] }
+        if (relayUrl == url) relayPath = path
+        return path
     }
 
-    /** L'IPv4 del server del relay già trovato (o scritto come numero nell'indirizzo), null se non si sa. */
-    private fun relayIp(): String? {
-        val host = RelayUrl.host(relayUrl) ?: return null
-        return if (IpText.isIpv4(host)) host else relayIps[host]
-    }
+    /** Senza aspettare il DNS: il proxy di adesso e gli IPv4 già trovati (la strada non si è ancora cercata). */
+    private fun quickRelayPath(url: String): RelayPath = RelayPath.plan(url, systemProxy(url)) { relayIps[it.lowercase()] }
+
+    /** Il proxy di sistema per l'indirizzo del relay (quello che userebbe OkHttp), null se diretto. */
+    private fun systemProxy(url: String): Proxy? = RelayPath.proxyFor(url, runCatching { ProxySelector.getDefault() }.getOrNull())
 
     /** Una riga del registro di Android (logcat), sul collegamento. Mai il contenuto dei pacchetti. */
     private fun log(text: String) {
@@ -702,9 +752,10 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /**
      * La rete è cambiata: aspetto che si assesti (2 s, col relay in uso 6 s: [LinkPolicy.networkDelay]), poi decido (R2).
      * Con le stesse reti locali il modo resta; con reti diverse (un altro Wi-Fi, dal Wi-Fi al 5G) si sceglie di nuovo
-     * dall'inizio con la prova di casa, fatta fuori dal mutex perché può durare fino a 3 secondi, e il primo modo si
-     * rimette su anche se è quello di adesso ([LinkPolicy.restartsAfterNetworkChange]): solo un handshake nuovo dice se
-     * la rete nuova lascia passare WireGuard. Col relay in uso si torna così all'UDP, più veloce dove passa.
+     * dall'inizio con la prova di casa, fatta fuori dal mutex perché può durare fino a 3 secondi. Il profilo si rimette
+     * su (1,5 s di VPN spenta) solo se il modo cambia ([LinkPolicy.reapplyAfterNetworkChange]): nello stesso modo in UDP
+     * WireGuard fa il roaming da solo. Col relay in uso si torna così all'UDP, più veloce dove passa. Un «server senza
+     * relay» (forse un proxy aziendale della rete di prima) si dimentica.
      */
     private fun onNetworkChanged() {
         if (!isUp) return
@@ -718,6 +769,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             val key = localKey(locals)
             val changed = key != chosenFor
             if (!changed) return@launch
+            relay.networkChanged()
             val hint = VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address }) != null
             val home = EndpointPolicy.afterNetworkChange(inside, changed, hint) { provenHome(b, locals) }
             ensureActive()
@@ -728,7 +780,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 relay = relayUrl != null && relay.available,
                 alwaysRelay = store.relayAlways,
             ).first()
-            if (first == LinkMode.Relay) resolveRelay()
+            val path = if (first == LinkMode.Relay) resolveRelay() else null
             ensureActive()
             mutex.withLock {
                 if (base !== b || !isUp) return@withLock
@@ -738,7 +790,8 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 inside = home
                 // Reti nuove: la rete di sicurezza riparte veloce.
                 togglesWithoutHandshake = 0
-                if (LinkPolicy.restartsAfterNetworkChange(mode, first)) {
+                val pathChanged = path != null && path != appliedRelayPath
+                if (LinkPolicy.reapplyAfterNetworkChange(mode, first, pathChanged)) {
                     log(LinkText.NETWORK_CHANGED)
                     reapply(exitApplied, first)
                 }

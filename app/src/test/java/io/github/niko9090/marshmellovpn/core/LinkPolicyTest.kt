@@ -142,12 +142,46 @@ class LinkPolicyTest {
         assertEquals(6_000L, LinkPolicy.networkDelay(Relay))
         assertEquals(2_000L, LinkPolicy.networkDelay(Public))
         assertEquals(2_000L, LinkPolicy.networkDelay(Lan))
-        // Il primo modo si rimette su per provarlo davvero (handshake nuovo), anche se è quello di adesso…
-        assertTrue(LinkPolicy.restartsAfterNetworkChange(current = Relay, first = Public))
-        assertTrue(LinkPolicy.restartsAfterNetworkChange(current = Public, first = Public))
-        assertTrue(LinkPolicy.restartsAfterNetworkChange(current = Lan, first = Public))
-        // …tranne il relay con «sempre via HTTPS»: il ponte si ricollega da solo.
-        assertFalse(LinkPolicy.restartsAfterNetworkChange(current = Relay, first = Relay))
+        // Si rimette su il profilo solo cambiando modo: dal relay all'UDP, fra casa e pubblico…
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Public, relayPathChanged = false))
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Lan, first = Public, relayPathChanged = false))
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Lan, relayPathChanged = false))
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Relay, relayPathChanged = false))
+        // …non con lo stesso modo in UDP: WireGuard fa il roaming da solo, senza spegnere la VPN.
+        assertFalse(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Public, relayPathChanged = true))
+        assertFalse(LinkPolicy.reapplyAfterNetworkChange(current = Lan, first = Lan, relayPathChanged = true))
+        // Relay → relay («sempre via HTTPS»): il ponte si ricollega da solo, salvo un'altra strada (proxy o IPv4 nuovi).
+        assertFalse(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Relay, relayPathChanged = false))
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Relay, relayPathChanged = true))
+    }
+
+    @Test
+    fun `server senza relay - vale un'ora, poi si riprova`() {
+        val t = 1_000_000L
+        assertTrue(LinkPolicy.relayAvailable(unsupportedAt = null, now = t))
+        assertFalse(LinkPolicy.relayAvailable(unsupportedAt = t, now = t))
+        assertFalse(LinkPolicy.relayAvailable(unsupportedAt = t, now = t + 3_599_999))
+        // Può essere stato un proxy aziendale: dopo un'ora si riprova.
+        assertTrue(LinkPolicy.relayAvailable(unsupportedAt = t, now = t + 3_600_000))
+    }
+
+    @Test
+    fun `ponte - l'attesa riparte da 1 secondo solo dopo una connessione utile`() {
+        // Utile: almeno un messaggio binario dal server, oppure aperta da almeno 30 s.
+        assertTrue(LinkPolicy.usefulConnection(receivedBinary = true, openMs = 100))
+        assertTrue(LinkPolicy.usefulConnection(receivedBinary = false, openMs = 30_000))
+        // Un firewall che lascia passare TLS e upgrade e poi taglia: non utile, l'attesa continua a crescere.
+        assertFalse(LinkPolicy.usefulConnection(receivedBinary = false, openMs = 29_999))
+        assertFalse(LinkPolicy.usefulConnection(receivedBinary = false, openMs = 0))
+    }
+
+    @Test
+    fun `tutto il traffico senza un IPv4 da togliere dalle rotte - il relay si salta`() {
+        // Con 0.0.0.0/0 la connessione del relay entrerebbe nel tunnel stesso.
+        assertFalse(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "0.0.0.0/0"), excludedIp = null))
+        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "0.0.0.0/0"), excludedIp = "203.0.113.5"))
+        // Senza «tutto il traffico» il server è già fuori dal tunnel: si prova anche col nome.
+        assertTrue(LinkPolicy.relayUsable(listOf("10.66.0.0/24", "192.168.1.0/24"), excludedIp = null))
     }
 
     @Test
@@ -214,7 +248,19 @@ class LinkPolicyTest {
         assertEquals("Tunnel acceso (via HTTPS: «sempre via HTTPS» nelle impostazioni)", LinkText.up(Relay, alwaysRelay = true))
         assertEquals("Tunnel acceso (UDP, endpoint pubblico)", LinkText.up(Public, alwaysRelay = false))
         assertEquals("Tunnel acceso (UDP, endpoint di casa)", LinkText.up(Lan, alwaysRelay = true))
-        assertEquals("Il server non ha il collegamento via HTTPS: aggiornalo.", LinkText.NO_RELAY)
+        assertEquals(
+            "Il server non ha risposto al collegamento via HTTPS (HTTP 404): se non è aggiornato, va aggiornato.",
+            LinkText.noRelay(404),
+        )
+        assertEquals(
+            "Tutto il traffico passa dal tunnel e non so l'IPv4 del server del collegamento via HTTPS (o del proxy): " +
+                "per questo tentativo niente collegamento via HTTPS.",
+            LinkText.RELAY_SKIPPED,
+        )
+        assertEquals(
+            "La chiave Relay del profilo non è un indirizzo wss:// (ws://x): la ignoro.",
+            LinkText.invalidRelayKey("ws://x"),
+        )
         assertEquals("Provo via HTTPS (wss://vpn.example.com:8443/v1/vpn/relay)", LinkText.trying(Relay, "wss://vpn.example.com:8443/v1/vpn/relay"))
         assertEquals("Provo WireGuard in UDP (endpoint pubblico)", LinkText.trying(Public, null))
     }

@@ -153,8 +153,9 @@ class RdpmConfigFileTest {
             "PublicKey = YW5jaGUtcXVlc3RhLWUtdW5hLWNoaWF2ZS1maW50YSE=\nEndpoint = vpn.example.com:51820\n" +
             "Relay = wss://vpn.example.com:8443/v1/vpn/relay\nAllowedIPs = 10.66.0.0/24\n"
         assertEquals("wss://vpn.example.com:8443/v1/vpn/relay", RdpmConfigFile.parse(conf).vpn!!.relay)
-        val bad = errors(conf.replace("wss://", "http://"))
-        assertTrue(bad.toString(), bad.any { it.startsWith("Relay deve essere un indirizzo wss://") })
+        // Una chiave Relay non valida non rifiuta il file: si ignora quando si sceglie l'indirizzo.
+        val bad = conf.replace("wss://", "http://")
+        assertEquals("http://vpn.example.com:8443/v1/vpn/relay", RdpmConfigFile.parse(bad).vpn!!.relay)
     }
 
     @Test

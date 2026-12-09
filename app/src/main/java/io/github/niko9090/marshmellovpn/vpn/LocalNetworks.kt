@@ -103,11 +103,24 @@ class LocalNetworks(context: Context) {
      * mobili), mai a quello del tunnel: col tunnel che non risponde, o con «tutto il traffico», il DNS del profilo non
      * arriva. Per ultimo il DNS di sistema. Bloccante: si chiama fuori dal thread principale e fuori dal lucchetto.
      */
-    fun resolveIpv4(host: String): String? {
+    fun resolveIpv4(host: String): String? = RelayUrl.firstIpv4(host, lookups())
+
+    /**
+     * Tutti gli indirizzi di [host] dalla prima rete vera che risponde (stesso ordine di [resolveIpv4]), gli IPv4 per
+     * primi; vuoto se nessuna risponde. Per il client del relay, quando il nome non è già risolto. Bloccante.
+     */
+    fun lookupAll(host: String): List<InetAddress> {
+        for (lookup in lookups()) {
+            val found = runCatching { lookup(host) }.getOrNull().orEmpty()
+            if (found.isNotEmpty()) return found.sortedByDescending { it is Inet4Address }
+        }
+        return emptyList()
+    }
+
+    /** Le ricerche DNS in ordine: le reti con Internet (prima Wi-Fi e cavo, poi i dati mobili), poi il sistema. */
+    private fun lookups(): List<(String) -> List<InetAddress>> {
         val nets = links.keys.filter { internet[it] == true }.sortedByDescending { localTransport[it] == true }
-        val lookups: List<(String) -> List<InetAddress>> =
-            nets.map { network -> { name: String -> network.getAllByName(name).toList() } } + { name: String -> InetAddress.getAllByName(name).toList() }
-        return RelayUrl.firstIpv4(host, lookups)
+        return nets.map { network -> { name: String -> network.getAllByName(name).toList() } } + { name: String -> InetAddress.getAllByName(name).toList() }
     }
 
     /**

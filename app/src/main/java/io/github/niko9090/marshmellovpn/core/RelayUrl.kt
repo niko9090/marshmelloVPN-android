@@ -53,6 +53,12 @@ object RelayUrl {
         return "wss://${ep.host.lowercase()}:$SERVER_PORT$PATH"
     }
 
+    /**
+     * La chiave `Relay` c'è ma non è un indirizzo valido: si ignora (si scrive una volta nel registro) e vale la regola
+     * dopo. Non rende mai invalido il profilo e non impedisce l'UDP.
+     */
+    fun invalidKey(text: String?): Boolean = !text.isNullOrBlank() && parse(text) == null
+
     /** La prima regola che si applica; una chiave `Relay` non valida non ferma le altre. */
     fun choose(relayKey: String?, accountServerUrl: String?, endpoint: String?): String? =
         parse(relayKey) ?: fromServerUrl(accountServerUrl) ?: fromEndpoint(endpoint)
