@@ -64,6 +64,17 @@ class LinkPolicyTest {
     }
 
     @Test
+    fun `server senza relay mentre il relay è in uso - il tentativo dopo, senza relay`() {
+        // Fuori casa: dopo il relay viene la casa (con la stessa barra 24), altrimenti di nuovo il pubblico.
+        assertEquals(Lan, LinkPolicy.afterRelayGone(order(), order(relay = false)))
+        assertEquals(Public, LinkPolicy.afterRelayGone(order(hint = false), order(hint = false, relay = false)))
+        // Dentro casa: dopo il relay di nuovo la casa.
+        assertEquals(Lan, LinkPolicy.afterRelayGone(order(inside = true), order(inside = true, relay = false)))
+        // «Sempre via HTTPS»: l'ordine automatico dall'inizio.
+        assertEquals(Public, LinkPolicy.afterRelayGone(order(always = true), order(always = true, relay = false)))
+    }
+
+    @Test
     fun `20 secondi in UDP, 30 col relay, 2 minuti dopo tre cambi a vuoto`() {
         assertEquals(20_000L, LinkPolicy.attemptTimeout(Public, 0))
         assertEquals(20_000L, LinkPolicy.attemptTimeout(Lan, 2))

@@ -45,37 +45,6 @@ class EndpointPolicyTest {
     }
 
     @Test
-    fun `rete di sicurezza dei 20 secondi`() {
-        fun toggle(onLan: Boolean = false, hint: Boolean = true, seen: Boolean = false, since: Long = 20_000, lan: Boolean = true, keepalive: Boolean = true) =
-            EndpointPolicy.shouldToggle(onLan, hint, seen, since, lan, keepalive, togglesWithoutHandshake = 0)
-        // Casa senza «hairpin» e senza prova possibile: dal pubblico all'endpoint di casa dopo 20 s senza risposta.
-        assertTrue(toggle())
-        // Dall'endpoint di casa al pubblico sempre, anche senza la stessa barra 24.
-        assertTrue(toggle(onLan = true, hint = false))
-        // Verso casa solo se la barra 24 è la stessa: da un'altra rete non può funzionare.
-        assertFalse(toggle(hint = false))
-        // Con un handshake da quando è applicato non si cambia (R2).
-        assertFalse(toggle(seen = true))
-        assertFalse(toggle(since = 19_999))
-        assertFalse(toggle(lan = false))
-        assertFalse(toggle(keepalive = false))
-    }
-
-    @Test
-    fun `server che non risponde da nessuno dei due endpoint - dopo tre cambi uno ogni 2 minuti`() {
-        fun toggle(count: Int, since: Long) = EndpointPolicy.shouldToggle(false, true, false, since, true, true, count)
-        assertEquals(20_000L, EndpointPolicy.toggleDelay(0))
-        assertEquals(20_000L, EndpointPolicy.toggleDelay(2))
-        assertEquals(120_000L, EndpointPolicy.toggleDelay(3))
-        assertEquals(120_000L, EndpointPolicy.toggleDelay(50))
-        assertTrue(toggle(count = 2, since = 20_000))
-        // Niente altalena senza fine (prima ogni 21 s per sempre, con 1,5 s di VPN giù a ogni giro).
-        assertFalse(toggle(count = 3, since = 20_000))
-        assertFalse(toggle(count = 3, since = 119_999))
-        assertTrue(toggle(count = 3, since = 120_000))
-    }
-
-    @Test
     fun `chiave delle reti locali - l'ordine non conta`() {
         assertEquals(EndpointPolicy.networkKey(listOf("b", "a")), EndpointPolicy.networkKey(listOf("a", "b")))
         assertFalse(EndpointPolicy.networkKey(listOf("a")) == EndpointPolicy.networkKey(listOf("a", "b")))

@@ -1,5 +1,7 @@
 package io.github.niko9090.marshmellovpn.core
 
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -61,6 +63,21 @@ object RelayUrl {
      */
     fun forProfile(profile: VpnProfile, accountServerUrl: String?): String? =
         choose(profile.relay, if (profile.manual) null else accountServerUrl, profile.endpoint)
+
+    /**
+     * L'IPv4 del server del relay, trovato all'accensione del relay: con «tutto il traffico» esce dalle rotte del tunnel
+     * ([TunnelPlan]) e il client del relay si collega proprio lì ([RelayHttp]). Prova le ricerche in ordine (nell'app
+     * prima le reti vere, mai il tunnel, poi il DNS di sistema); una che non riesce o non ha IPv4 non ferma le altre.
+     * Un IPv4 scritto come numero non si cerca.
+     */
+    fun firstIpv4(host: String, lookups: List<(String) -> List<InetAddress>>): String? {
+        if (IpText.isIpv4(host)) return host
+        for (lookup in lookups) {
+            val found = runCatching { lookup(host) }.getOrNull()?.firstOrNull { it is Inet4Address }?.hostAddress
+            if (found != null && IpText.isIpv4(found)) return found
+        }
+        return null
+    }
 
     /** Il nome (o l'IP) del server del relay, per trovarne l'IPv4. */
     fun host(url: String?): String? = uri((url ?: "").trim())?.host?.takeIf { it.isNotEmpty() }

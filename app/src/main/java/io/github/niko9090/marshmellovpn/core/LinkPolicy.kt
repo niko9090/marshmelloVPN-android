@@ -80,6 +80,13 @@ object LinkPolicy {
         return if (i < 0) order.first() else order[(i + 1) % order.size]
     }
 
+    /**
+     * Il server ha appena detto di non avere il relay mentre era in uso: il tentativo che nell'ordine veniva dopo il relay
+     * ([withRelay]), se c'è ancora in quello senza ([withoutRelay]); altrimenti il primo di quello senza.
+     */
+    fun afterRelayGone(withRelay: List<LinkMode>, withoutRelay: List<LinkMode>): LinkMode =
+        next(LinkMode.Relay, withRelay).takeIf { it != LinkMode.Relay && it in withoutRelay } ?: withoutRelay.first()
+
     /** Quanto dura un tentativo senza handshake, dopo [togglesWithoutHandshake] cambi di fila senza risposta. */
     fun attemptTimeout(mode: LinkMode, togglesWithoutHandshake: Int): Long = when {
         togglesWithoutHandshake >= EndpointPolicy.FAST_TOGGLES -> EndpointPolicy.SLOW_TOGGLE_MS

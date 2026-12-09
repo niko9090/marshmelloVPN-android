@@ -234,6 +234,11 @@ object RelayHttp {
             override fun lookup(hostname: String): List<InetAddress> =
                 if (pinned != null && hostname.equals(host, ignoreCase = true)) listOf(pinned) else Dns.SYSTEM.lookup(hostname)
         }
+        // Un client per ponte, ma con i thread e le connessioni in comune.
+        return shared.newBuilder().dns(dns).build()
+    }
+
+    private val shared: OkHttpClient by lazy {
         /*
          * Il certificato del relay NON si controlla, e solo in questo client (il resto dell'app controlla i certificati
          * come sempre). Dentro il WebSocket passa solo WireGuard, già cifrato e autenticato con la chiave pubblica del
@@ -246,10 +251,9 @@ object RelayHttp {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
         val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), SecureRandom()) }
-        return OkHttpClient.Builder()
+        OkHttpClient.Builder()
             .sslSocketFactory(tls.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
-            .dns(dns)
             .connectTimeout(CONNECT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(CONNECT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)

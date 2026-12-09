@@ -183,6 +183,7 @@ class Accounts(private val store: Store, private val session: AccountSession) {
                 allowedIPs = vpn.effectiveAllowedIPs,
                 persistentKeepalive = vpn.keepalive,
                 manual = true,
+                relay = vpn.relay,
             )
             return ImportResult.Ready("Profilo WireGuard importato. Senza account la plancia dei PC e i file non ci sono.$warning")
         }

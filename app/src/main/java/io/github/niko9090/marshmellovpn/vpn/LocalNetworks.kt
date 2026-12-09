@@ -11,7 +11,9 @@ import android.os.Process
 import io.github.niko9090.marshmellovpn.core.IpText
 import io.github.niko9090.marshmellovpn.core.PeerNetwork
 import io.github.niko9090.marshmellovpn.core.PeerProtocol
+import io.github.niko9090.marshmellovpn.core.RelayUrl
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 /** Una rete locale del telefono (Wi-Fi o cavo): indirizzo, lunghezza del prefisso e router. */
@@ -30,12 +32,14 @@ class LocalNetworks(context: Context) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val links = ConcurrentHashMap<Network, LinkProperties>()
     private val localTransport = ConcurrentHashMap<Network, Boolean>()
+    private val internet = ConcurrentHashMap<Network, Boolean>()
     private val listeners = mutableListOf<() -> Unit>()
     private var registered = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val local = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            internet[network] = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             if (localTransport.put(network, local) != local) changed()
         }
 
@@ -47,6 +51,7 @@ class LocalNetworks(context: Context) {
         override fun onLost(network: Network) {
             links.remove(network)
             localTransport.remove(network)
+            internet.remove(network)
             changed()
         }
     }
@@ -92,6 +97,18 @@ class LocalNetworks(context: Context) {
     }
 
     fun addresses(): List<String> = current().map { it.address }
+
+    /**
+     * L'IPv4 di [host] (il server del relay), chiesto al DNS delle reti vere del telefono (prima Wi-Fi e cavo, poi i dati
+     * mobili), mai a quello del tunnel: col tunnel che non risponde, o con «tutto il traffico», il DNS del profilo non
+     * arriva. Per ultimo il DNS di sistema. Bloccante: si chiama fuori dal thread principale e fuori dal lucchetto.
+     */
+    fun resolveIpv4(host: String): String? {
+        val nets = links.keys.filter { internet[it] == true }.sortedByDescending { localTransport[it] == true }
+        val lookups: List<(String) -> List<InetAddress>> =
+            nets.map { network -> { name: String -> network.getAllByName(name).toList() } } + { name: String -> InetAddress.getAllByName(name).toList() }
+        return RelayUrl.firstIpv4(host, lookups)
+    }
 
     /**
      * C'è una VPN accesa che non è la nostra (da Android 11 si riconosce la nostra dal proprietario della rete; prima

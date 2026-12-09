@@ -77,6 +77,23 @@ class RelayUrlTest {
     }
 
     @Test
+    fun `IPv4 del server del relay - dalle reti vere, poi dal sistema`() {
+        val v6 = java.net.InetAddress.getByName("2001:db8::1")
+        val v4 = java.net.InetAddress.getByAddress("vpn.example.com", byteArrayOf(203.toByte(), 0, 113, 5))
+        val asked = mutableListOf<String>()
+        fun lookup(vararg out: java.net.InetAddress): (String) -> List<java.net.InetAddress> = { host -> asked += host; out.toList() }
+        val failing: (String) -> List<java.net.InetAddress> = { throw java.net.UnknownHostException(it) }
+        // La prima ricerca senza IPv4 (o che non riesce) non ferma le altre.
+        assertEquals("203.0.113.5", RelayUrl.firstIpv4("vpn.example.com", listOf(failing, lookup(v6), lookup(v6, v4))))
+        assertEquals(listOf("vpn.example.com", "vpn.example.com"), asked)
+        assertNull(RelayUrl.firstIpv4("vpn.example.com", listOf(lookup(v6), failing)))
+        // Un IPv4 scritto come numero non si cerca.
+        asked.clear()
+        assertEquals("198.51.100.7", RelayUrl.firstIpv4("198.51.100.7", listOf(lookup(v4))))
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test
     fun `nome del server del relay`() {
         assertEquals("vpn.example.com", RelayUrl.host("wss://vpn.example.com:8443/v1/vpn/relay"))
         assertEquals("203.0.113.5", RelayUrl.host("wss://203.0.113.5:8443/v1/vpn/relay"))

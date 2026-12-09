@@ -111,6 +111,14 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         get() = prefs.getBoolean(K_TAILSCALE_SWAP, true)
         set(value) = prefs.edit().putBoolean(K_TAILSCALE_SWAP, value).apply()
 
+    /**
+     * «Collegamento: sempre via HTTPS»: si salta WireGuard in UDP e si usa subito il relay (spento di base: «automatico»).
+     * Serve sulle reti che bloccano WireGuard dopo qualche minuto invece che subito, e per le prove.
+     */
+    var relayAlways: Boolean
+        get() = prefs.getBoolean(K_RELAY_ALWAYS, false)
+        set(value) = prefs.edit().putBoolean(K_RELAY_ALWAYS, value).apply()
+
     /** Tailscale l'abbiamo spento noi con «Collega»: va riacceso al prossimo «Scollega». */
     var tailscalePaused: Boolean
         get() = prefs.getBoolean(K_TAILSCALE_PAUSED, false)
@@ -193,6 +201,7 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_EXIT = "vpn.uscitaDaCasa"
         const val K_TAILSCALE_SWAP = "vpn.scambioTailscale"
         const val K_TAILSCALE_PAUSED = "vpn.tailscaleSpentoDaNoi"
+        const val K_RELAY_ALWAYS = "vpn.sempreHttps"
         const val K_HINT_SERVER = "avvio.server"
         const val K_HINT_CODE = "avvio.codice"
         const val K_FOLLOW = "pc.avvisi"
