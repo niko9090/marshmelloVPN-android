@@ -60,9 +60,8 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   Quando cambi rete riprova prima WireGuard normale, che è più veloce. In «Collegamento» puoi scegliere «Sempre via
   HTTPS» per le reti che bloccano WireGuard dopo qualche minuto. Usa il proxy di sistema, se c'è. Serve rdpm-sync 1.3.0
   o più recente: se il server (o un proxy in mezzo) risponde 404, 400 o 426, l'app lo scrive nel registro, usa WireGuard
-  come prima e riprova via HTTPS quando cambi rete o dopo un'ora. Cambiando rete senza cambiare modo la VPN non si
-  spegne: WireGuard segue la rete nuova da solo. Un profilo `.conf` può indicare l'indirizzo con la riga
-  `Relay = wss://…` nella sezione `[Peer]`; se non è valida si ignora.
+  come prima e riprova via HTTPS quando cambi rete o dopo un'ora. Un profilo `.conf` può indicare l'indirizzo con la
+  riga `Relay = wss://…` nella sezione `[Peer]`; se non è valida si ignora.
 - I cambi di endpoint e di uscita non la lasciano mai spenta: se Android la chiude subito dopo un cambio, la rimette
   su da sola (dopo tre volte in un minuto si ferma, lo dice e riprova più tardi).
 - **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. Quando la accendi, marshmelloVPN

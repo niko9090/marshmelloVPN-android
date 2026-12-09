@@ -31,8 +31,8 @@ data class RelayRoute(val localPort: Int, val excludedIp: String?)
  * - Il primo handshake rende «conosciuto» il modo: si resta lì finché la rete non cambia o il server non risponde da
  *   5 minuti; allora si sceglie di nuovo dall'inizio.
  * - Senza relay (server vecchio, vedi [serverWithoutRelay]) l'ordine resta quello della 1.0.2.
- * - Con le reti locali cambiate il profilo si rimette su solo cambiando modo: nello stesso modo in UDP WireGuard fa il
- *   roaming da solo ([reapplyAfterNetworkChange]).
+ * - Con le reti locali cambiate si ricomincia dal primo modo e il profilo si rimette su, anche nello stesso modo in UDP
+ *   ([reapplyAfterNetworkChange]).
  */
 object LinkPolicy {
     /** Un tentativo in UDP senza handshake (`SwitchTimeout`). */
@@ -128,13 +128,15 @@ object LinkPolicy {
     fun networkDelay(mode: LinkMode): Long = if (mode == LinkMode.Relay) NETWORK_CHANGE_DELAY_MS else NETWORK_SETTLE_MS
 
     /**
-     * Reti locali cambiate davvero: si sceglie di nuovo dall'inizio ([first]), ma il profilo si rimette su (1,5 s di VPN
-     * spenta) solo se il modo cambia: dal relay all'UDP, fra l'endpoint di casa e quello pubblico. Nello stesso modo in
-     * UDP WireGuard fa il roaming da solo. Relay → relay («sempre via HTTPS»): il ponte si ricollega da solo, salvo
+     * Reti locali cambiate davvero: si ricomincia dal primo modo ([first]) e il profilo si rimette su (1,5 s di VPN
+     * spenta, come nella 1.0.2), anche se è lo stesso modo UDP già in uso. Solo un handshake nuovo dice se la rete nuova
+     * lascia passare WireGuard: dal 5G al Wi-Fi di un'azienda che lo blocca, senza rimettere su il profilo nessun
+     * handshake parte prima del rinnovo e il blocco si scoprirebbe solo dopo i 5 minuti; così invece l'handshake non
+     * arriva entro 20 s e si passa al relay. Relay → relay («sempre via HTTPS»): il ponte si ricollega da solo, salvo
      * [relayPathChanged] (un proxy o un IPv4 diversi sulla rete nuova: cambiano le rotte o il ponte).
      */
     fun reapplyAfterNetworkChange(current: LinkMode, first: LinkMode, relayPathChanged: Boolean): Boolean =
-        current != first || (current == LinkMode.Relay && relayPathChanged)
+        !(current == LinkMode.Relay && first == LinkMode.Relay && !relayPathChanged)
 
     /**
      * Il server non ha risposto al relay: 404, oppure 400 o 426 all'upgrade. Può essere un server vecchio o un proxy

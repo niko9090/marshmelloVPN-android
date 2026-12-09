@@ -1118,7 +1118,11 @@ al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmC
 
 - **(a) Fuori casa l'endpoint di casa entra nell'ordine solo con la stessa barra 24** (regola della 1.0.2), non solo
   «se il profilo ce l'ha» come dice il documento: da un'altra rete non può funzionare e allunga il giro di 20 s.
-- **(b) Superata dalla correzione 7:** un cambio vero delle reti locali rimette su il profilo solo cambiando modo.
+- **(b) Ogni cambio vero delle reti locali rimette su il primo modo, anche se è lo stesso UDP in uso.** Solo un handshake
+  nuovo dice se la rete nuova lascia passare WireGuard: dal 5G al Wi-Fi di un'azienda che lo blocca, senza rimettere su
+  il profilo il blocco si scoprirebbe solo dopo i 5 minuti di silenzio; così l'handshake non arriva entro 20 s e si passa
+  al relay. Costa 1,5 s di VPN spenta a ogni cambio vero, come nella 1.0.2. Relay → relay solo se cambia la strada
+  (proxy o IPv4). La correzione 7 del secondo giro andava nel senso opposto ed è stata annullata.
 - **(c) La strada del relay (proxy di sistema e IPv4) si cerca a ogni «Collega» (in attesa solo con «sempre via
   HTTPS») e prima di ogni passaggio al relay, al massimo 3 s e fuori dal lucchetto.** Se non si trova si usa l'ultimo
   IPv4 trovato o il nome; con 0.0.0.0/0 e niente da togliere dalle rotte il relay si salta (correzione 3).
@@ -1137,8 +1141,6 @@ al posto di WireGuard), `RelaySwitchTest` (9), 4 in `WireGuardTest`, 1 in `RdpmC
 - **Proxy con la VPN accesa:** `ProxySelector.getDefault()` di Android segue la rete predefinita dell'app, che con la
   VPN su è la VPN stessa (senza proxy suo vale quello globale, se c'è). Il proxy del solo Wi-Fi può quindi non vedersi:
   allora si va diretti, come senza proxy. Da provare su un Wi-Fi con proxy.
-- **Roaming nello stesso modo (correzione 7):** su una rete nuova che blocca l'UDP il blocco si scopre solo con i 5
-  minuti senza handshake, perché senza rimettere su il profilo non c'è un handshake nuovo da aspettare.
 - **Ping:** solo quello di OkHttp ogni 20 s; il server può avere un suo limite di inattività.
 - **`HomeProbeTest` «https con il certificato del nome pubblico - si»** è fallita una volta su più giri (1,2 s, poi
   passata in 2,2 s): la prova della 1.0.2 ha 1,5 s per collegarsi, TLS compreso, e la macchina era carica. Non toccata.
@@ -1157,4 +1159,4 @@ Prove: 207, tutte passate. Nuova `RelayPathTest` (3); nuove o cambiate in `LinkP
 | 4 | 404/400/426 può essere un proxy aziendale: si dimentica al cambio di rete e dopo un'ora; il testo dice che il server non ha risposto (HTTP codice) e che, se non è aggiornato, va aggiornato | `LinkPolicy.kt:147`, `:214`; `RelaySwitch.kt:36-47`, `onUnsupported`; `TunnelManager.kt:772` |
 | 5 | Il mittente cambia (e il datagramma parte) solo con l'aspetto di WireGuard: almeno 32 byte, tipo 1-4, tre byte a zero | `RelayBridge.kt:51`; `WebSocketRelayBridge.kt:193` |
 | 6 | Socket chiuso se l'avvio del ponte si ferma a metà; ponte chiuso se `open` non riesce in `prepare`; `connect` e la riapertura programmata non lanciano mai (errore raccontato, si riprova con l'attesa); il ciclo UDP racconta un errore inatteso e riparte dopo l'attesa; l'ascoltatore si chiama sempre fuori dal lucchetto del ponte | `WebSocketRelayBridge.kt:66-160`, `:164-190`; `RelaySwitch.kt:57-79` |
-| 7 | Cambio di rete: il profilo si rimette su solo se cambia il modo; relay → relay solo se cambia la strada (proxy o IPv4) | `LinkPolicy.kt:136`; `TunnelManager.kt:794` |
+| 7 | **Annullata.** Chiedeva di non rimettere su il profilo nello stesso modo UDP, ma così dal 5G al Wi-Fi di un'azienda che blocca WireGuard il blocco si scopriva solo dopo 5 minuti. Torna la regola (b): a un cambio di rete vero si ricomincia sempre dal primo modo; relay → relay solo se cambia la strada | `LinkPolicy.kt:136`; `TunnelManager.kt:794` |

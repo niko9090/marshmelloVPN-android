@@ -142,14 +142,15 @@ class LinkPolicyTest {
         assertEquals(6_000L, LinkPolicy.networkDelay(Relay))
         assertEquals(2_000L, LinkPolicy.networkDelay(Public))
         assertEquals(2_000L, LinkPolicy.networkDelay(Lan))
-        // Si rimette su il profilo solo cambiando modo: dal relay all'UDP, fra casa e pubblico…
+        // Si ricomincia dal primo modo e il profilo si rimette su: dal relay all'UDP, fra casa e pubblico…
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Public, relayPathChanged = false))
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Lan, first = Public, relayPathChanged = false))
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Lan, relayPathChanged = false))
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Relay, relayPathChanged = false))
-        // …non con lo stesso modo in UDP: WireGuard fa il roaming da solo, senza spegnere la VPN.
-        assertFalse(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Public, relayPathChanged = true))
-        assertFalse(LinkPolicy.reapplyAfterNetworkChange(current = Lan, first = Lan, relayPathChanged = true))
+        // …e anche con lo stesso modo in UDP: dal 5G al Wi-Fi di un'azienda che blocca WireGuard solo un handshake nuovo
+        // lo scopre (entro 20 s, poi il relay), senza aspettare i 5 minuti di silenzio.
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Public, first = Public, relayPathChanged = false))
+        assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Lan, first = Lan, relayPathChanged = false))
         // Relay → relay («sempre via HTTPS»): il ponte si ricollega da solo, salvo un'altra strada (proxy o IPv4 nuovi).
         assertFalse(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Relay, relayPathChanged = false))
         assertTrue(LinkPolicy.reapplyAfterNetworkChange(current = Relay, first = Relay, relayPathChanged = true))

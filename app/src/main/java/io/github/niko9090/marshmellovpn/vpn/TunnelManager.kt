@@ -752,10 +752,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /**
      * La rete è cambiata: aspetto che si assesti (2 s, col relay in uso 6 s: [LinkPolicy.networkDelay]), poi decido (R2).
      * Con le stesse reti locali il modo resta; con reti diverse (un altro Wi-Fi, dal Wi-Fi al 5G) si sceglie di nuovo
-     * dall'inizio con la prova di casa, fatta fuori dal mutex perché può durare fino a 3 secondi. Il profilo si rimette
-     * su (1,5 s di VPN spenta) solo se il modo cambia ([LinkPolicy.reapplyAfterNetworkChange]): nello stesso modo in UDP
-     * WireGuard fa il roaming da solo. Col relay in uso si torna così all'UDP, più veloce dove passa. Un «server senza
-     * relay» (forse un proxy aziendale della rete di prima) si dimentica.
+     * dall'inizio con la prova di casa, fatta fuori dal mutex perché può durare fino a 3 secondi, e il primo modo si
+     * rimette su (1,5 s di VPN spenta) anche se è lo stesso UDP già in uso ([LinkPolicy.reapplyAfterNetworkChange]):
+     * solo un handshake nuovo dice se la rete nuova lascia passare WireGuard, e se non arriva entro 20 s si passa al
+     * relay. Col relay in uso si torna così all'UDP, più veloce dove passa. Un «server senza relay» (forse un proxy
+     * aziendale della rete di prima) si dimentica.
      */
     private fun onNetworkChanged() {
         if (!isUp) return

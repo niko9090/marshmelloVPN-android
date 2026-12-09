@@ -8,8 +8,8 @@
   dentro una connessione HTTPS verso il server di sincronizzazione. Lo fa da sola e lo stato dice «Collegata via HTTPS»,
   anche nel riquadro delle impostazioni rapide.
 - Via HTTPS è un po' più lenta: quando cambi rete marshmelloVPN riprova prima WireGuard normale e resta via HTTPS solo se
-  serve ancora. Se il server non risponde per 5 minuti, sceglie di nuovo il collegamento dall'inizio. Cambiando rete
-  senza cambiare collegamento la VPN non si spegne nemmeno per un attimo.
+  serve ancora (dal 5G al Wi-Fi di un'azienda che blocca WireGuard passa via HTTPS in una ventina di secondi). Se il
+  server non risponde per 5 minuti, sceglie di nuovo il collegamento dall'inizio.
 - Nuova voce «Collegamento» sotto il pulsante: «Automatico» (di base) oppure «Sempre via HTTPS», per le reti che
   bloccano WireGuard solo dopo qualche minuto.
 - Usa il proxy di sistema, se c'è. Con «Uscita da casa» la connessione HTTPS non passa dentro la VPN stessa; se
