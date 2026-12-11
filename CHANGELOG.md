@@ -1,5 +1,15 @@
 # Novità di marshmelloVPN per Android
 
+## 1.1.2
+
+**Android Auto insieme alla VPN**
+- Android Auto adesso resta fuori dalla VPN: per lui la rete funziona come se la VPN fosse spenta, mentre per tutto il
+  resto del telefono la VPN resta accesa. Con una VPN accesa Android non lascia a un'app usare un'altra rete, e Android
+  Auto ha bisogno della sua (il Wi-Fi dell'auto, senza fili): per questo le due cose andavano in conflitto. Altre app
+  VPN, per esempio Tailscale, lo tengono fuori allo stesso modo.
+- Vale dalla prima accensione della VPN dopo l'aggiornamento (se era accesa, l'aggiornamento la riaccende da solo). Se
+  Android Auto non è installato non cambia niente.
+
 ## 1.1.1
 
 **Il server cambia macchina: il telefono lo segue da solo**

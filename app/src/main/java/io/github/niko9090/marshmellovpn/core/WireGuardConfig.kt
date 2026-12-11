@@ -50,12 +50,17 @@ data class WireGuardConfig(
 
     val isValid: Boolean get() = validate().isEmpty()
 
-    /** Testo per la libreria WireGuard (formato wg-quick): senza LanEndpoint e Relay, che la libreria non conosce. */
-    fun toWgQuick(): String = buildString {
+    /**
+     * Testo per la libreria WireGuard (formato wg-quick): senza LanEndpoint e Relay, che la libreria non conosce.
+     * [excludedApps]: i pacchetti delle app che restano fuori dalla VPN ([VpnBypass]); la libreria li passa ad Android
+     * così come sono, quindi devono essere installati (altrimenti il tunnel non sale).
+     */
+    fun toWgQuick(excludedApps: List<String> = emptyList()): String = buildString {
         append("[Interface]\n")
         append("PrivateKey = ").append(privateKey).append('\n')
         append("Address = ").append(address).append('\n')
         if (dns.isNotBlank()) append("DNS = ").append(splitList(dns).joinToString(", ")).append('\n')
+        if (excludedApps.isNotEmpty()) append("ExcludedApplications = ").append(excludedApps.joinToString(", ")).append('\n')
         append("\n[Peer]\n")
         append("PublicKey = ").append(peerPublicKey).append('\n')
         append("Endpoint = ").append(endpoint).append('\n')

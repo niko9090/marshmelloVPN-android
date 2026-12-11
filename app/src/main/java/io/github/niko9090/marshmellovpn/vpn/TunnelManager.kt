@@ -2,6 +2,7 @@ package io.github.niko9090.marshmellovpn.vpn
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.util.Log
@@ -29,6 +30,7 @@ import io.github.niko9090.marshmellovpn.core.RelayUrl
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.core.TunnelPlan
 import io.github.niko9090.marshmellovpn.core.TunnelSnapshot
+import io.github.niko9090.marshmellovpn.core.VpnBypass
 import io.github.niko9090.marshmellovpn.core.VpnDefaults
 import io.github.niko9090.marshmellovpn.core.VpnEndpointChoice
 import io.github.niko9090.marshmellovpn.core.VpnExit
@@ -523,7 +525,11 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 null
             }
             val plan = TunnelPlan.build(b, next, exit, route)
-            val config = Config.parse(ByteArrayInputStream(plan.toWgQuick().toByteArray(Charsets.UTF_8)))
+            // Android Auto resta fuori dalla VPN ([VpnBypass]). Il profilo senza esclusioni è già pronto: se Android
+            // rifiuta un'app esclusa la VPN sale lo stesso.
+            val apps = excludedApps()
+            val plain = parse(plan, emptyList())
+            var config = if (apps.isEmpty()) plain else parse(plan, apps)
             reconfiguring = true
             val previous = if (runCatching { backend.getState(tunnel) == Tunnel.State.UP }.getOrDefault(false)) appliedConfig else null
             if (previous != null) {
@@ -533,7 +539,14 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             }
             val before = System.currentTimeMillis()
             try {
-                up(config)
+                try {
+                    up(config)
+                } catch (e: PackageManager.NameNotFoundException) {
+                    // Un'app esclusa non c'è più (tolta fra il controllo e l'accensione): senza esclusioni.
+                    log("Android non accetta le app escluse dalla VPN: collegamento senza esclusioni.")
+                    config = plain
+                    up(plain)
+                }
             } catch (e: Exception) {
                 if (previous != null && runCatching { up(previous) }.isSuccess) {
                     // Di nuovo su con il profilo di prima: la rete di sicurezza dei 20 secondi riparte da qui, e una chiusura
@@ -570,6 +583,16 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             reconfiguring = false
         }
     }
+
+    /** Le app da tenere fuori dalla VPN adesso ([VpnBypass]): solo quelle installate, le altre Android le rifiuta. */
+    private fun excludedApps(): List<String> = VpnBypass.excluded { name ->
+        context.packageManager.getPackageInfo(name, 0)
+        true
+    }
+
+    /** Il profilo [plan] per la libreria, con le app [apps] fuori dalla VPN. */
+    private fun parse(plan: WireGuardConfig, apps: List<String>): Config =
+        Config.parse(ByteArrayInputStream(plan.toWgQuick(apps).toByteArray(Charsets.UTF_8)))
 
     /**
      * Accende il tunnel con [config]. Se Android non fa ripartire il servizio VPN entro 2 secondi (succede sui telefoni

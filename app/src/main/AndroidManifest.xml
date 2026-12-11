@@ -26,6 +26,8 @@
         </intent>
         <!-- Scambio automatico con Tailscale: sapere se c'è e mandargli «spegniti» e «riaccenditi». -->
         <package android:name="com.tailscale.ipn" />
+        <!-- Android Auto resta fuori dalla VPN (VpnBypass): per escluderlo bisogna sapere se è installato. -->
+        <package android:name="com.google.android.projection.gearhead" />
     </queries>
 
     <application
