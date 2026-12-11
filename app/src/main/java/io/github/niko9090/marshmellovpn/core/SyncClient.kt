@@ -156,11 +156,18 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
     }
 
     /** Tutti i PC della VPN (`GET /v1/vpn/overview`). */
-    fun overview(token: String): List<DashboardDevice> {
+    fun overview(token: String): List<DashboardDevice> = overviewWithLan(token).devices
+
+    /**
+     * Tutti i PC della VPN e, in più, l'indirizzo che il server ha adesso nella sua rete (`lanEndpoint` della stessa
+     * risposta, vedi [ServerLan]; vuoto con un server che non lo pubblica).
+     */
+    fun overviewWithLan(token: String): VpnOverview {
         send(quick, request("v1/vpn/overview", token).get().build()).use { r ->
             try {
-                val devices = parseObject(r)["devices"] as? JsonArray ?: throw IllegalArgumentException()
-                return devices.map { el ->
+                val root = parseObject(r)
+                val devices = root["devices"] as? JsonArray ?: throw IllegalArgumentException()
+                val list = devices.map { el ->
                     val d = el as JsonObject
                     DashboardDevice(
                         name = d.str("name") ?: throw IllegalArgumentException(),
@@ -171,6 +178,7 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
                         owner = d.str("owner")?.takeIf { it.isNotEmpty() },
                     )
                 }
+                return VpnOverview(list, ServerLan.normalize(root.str("lanEndpoint")))
             } catch (e: SyncServerException) {
                 throw e
             } catch (e: Exception) {
@@ -358,6 +366,9 @@ class StreamBody(
         }
     }
 }
+
+/** La risposta di `GET /v1/vpn/overview`: i PC e l'indirizzo del server nella sua rete adesso (vuoto se non lo pubblica). */
+data class VpnOverview(val devices: List<DashboardDevice>, val lanEndpoint: String = "")
 
 /** Un dispositivo VPN del proprio account, come lo elenca il server. */
 data class VpnDevice(val name: String, val address: String, val publicKey: String)

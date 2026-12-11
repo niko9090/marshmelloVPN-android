@@ -1,5 +1,16 @@
 # Novità di marshmelloVPN per Android
 
+## 1.1.1
+
+**Il server cambia macchina: il telefono lo segue da solo**
+- L'indirizzo del server nella rete di casa si riceveva una volta sola, alla registrazione: se il server traslocava su
+  un'altra macchina della stessa rete, in casa il telefono continuava a cercarlo al vecchio indirizzo. Adesso lo riceve
+  dal server insieme all'elenco dei PC (ogni 30 secondi con l'app aperta, ogni 2 minuti con la VPN accesa in
+  sottofondo): se è cambiato lo salva e, con la VPN accesa, rifà la prova di casa e si collega al nuovo indirizzo.
+  Non serve registrare di nuovo il telefono.
+- Serve il server rdpm-sync 1.3.1 o più recente; con un server più vecchio tutto resta come prima. I profili `.conf`
+  importati a mano non cambiano.
+
 ## 1.1.0
 
 **VPN via HTTPS**

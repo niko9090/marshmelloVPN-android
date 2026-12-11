@@ -7,6 +7,7 @@ import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.DashboardStatus
 import io.github.niko9090.marshmellovpn.core.DashboardView
 import io.github.niko9090.marshmellovpn.core.PresenceWatcher
+import io.github.niko9090.marshmellovpn.core.ServerLan
 import io.github.niko9090.marshmellovpn.core.SignInRequiredException
 import io.github.niko9090.marshmellovpn.core.SyncServerException
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
@@ -101,9 +102,10 @@ class Poller(
         }
         if (overviewDue) try {
             _refreshing.value = true
-            val devices = session.call { c, t -> c.overview(t) }
-            val view = DashboardModel.fromDevices(devices, Instant.now())
+            val overview = session.call { c, t -> c.overviewWithLan(t) }
+            val view = DashboardModel.fromDevices(overview.devices, Instant.now())
             _view.value = view
+            runCatching { followServerLan(profile, overview.lanEndpoint) }
             followAlerts(view)
             learnFrom = PlanciaModel.withThisDevice(view.rows, profile.address, tunnelOn = true)
             // La riga del telefono manca, è di un altro account o ha un altro nome: forse un PC l'ha rinominato o tolto.
@@ -159,6 +161,20 @@ class Poller(
             store.profile = current.copy(deviceName = me.name)
             _notices.tryEmit("Un PC ha rinominato il telefono: ora si chiama «${me.name}».")
         }
+    }
+
+    /**
+     * Il server pubblica nell'elenco dei PC l'indirizzo che ha adesso nella sua rete ([ServerLan]): se è diverso da quello
+     * salvato alla registrazione (il server ha traslocato su un'altra macchina) si salva nel profilo e, con la VPN accesa,
+     * il tunnel lo segue. Si tocca solo se il profilo è ancora quello di questo giro (stesso telefono, stesso indirizzo).
+     */
+    private fun followServerLan(profile: VpnProfile, published: String) {
+        if (published.isEmpty()) return
+        val current = store.profile ?: return
+        if (current.address != profile.address) return
+        val next = ServerLan.follow(current, published) ?: return
+        store.profile = next
+        tunnel.serverLanChanged(next.lanEndpoint)
     }
 
     private fun currentKey(): String? =

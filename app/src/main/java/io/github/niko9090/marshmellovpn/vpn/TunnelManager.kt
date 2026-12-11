@@ -181,6 +181,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     @Volatile private var foreground = false
     private var pollJob: Job? = null
     private var networkJob: Job? = null
+    private var serverLanJob: Job? = null
     private var retryJob: Job? = null
 
     /**
@@ -864,6 +865,43 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                     reapply(exitApplied, first)
                 }
             }
+        }
+    }
+
+    /**
+     * Il server pubblica un altro indirizzo nella sua rete ([io.github.niko9090.marshmellovpn.core.ServerLan]; il profilo
+     * salvato è già aggiornato da chi chiama). Con la VPN spenta non c'è niente da fare: l'accensione dopo legge il
+     * profilo. Con la VPN accesa si rifà la prova di casa con l'indirizzo nuovo (fuori dal mutex: fino a 3 secondi) e il
+     * tunnel si rimette su solo se serve: cambia il primo modo (per esempio da Internet all'endpoint di casa, perché il
+     * vecchio indirizzo non rispondeva più) oppure si era già sull'endpoint di casa, che adesso è un altro.
+     */
+    fun serverLanChanged(lanEndpoint: String) {
+        if (!isUp) return
+        serverLanJob?.cancel()
+        serverLanJob = scope.launch {
+            val old = base ?: return@launch
+            if (!isUp || old.lanEndpoint == lanEndpoint) return@launch
+            val b = old.copy(lanEndpoint = lanEndpoint)
+            val locals = networks.current()
+            val key = localKey(locals)
+            val home = provenHome(b, locals)
+            ensureActive()
+            mutex.withLock {
+                // Intanto il tunnel è stato spento o riacceso (l'accensione ha già letto il profilo nuovo): niente da fare.
+                if (base !== old || !isUp) return@withLock
+                base = b
+                // Le reti sono cambiate durante la prova: l'indirizzo nuovo resta, la scelta la rifà il cambio di rete.
+                if (localKey(networks.current()) != key) return@withLock
+                inside = home
+                val first = order(b).first()
+                if (first != mode || mode == LinkMode.Lan) {
+                    togglesWithoutHandshake = 0
+                    log(LinkText.serverMoved(lanEndpoint))
+                    reapply(exitApplied, first)
+                }
+            }
+            // Un cambio di rete in corso si è fermato vedendo il profilo cambiato: riparte con quello nuovo.
+            if (isUp && localKey(networks.current()) != chosenFor) onNetworkChanged()
         }
     }
 

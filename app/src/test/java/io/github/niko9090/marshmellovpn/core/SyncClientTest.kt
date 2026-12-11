@@ -156,6 +156,24 @@ class SyncClientTest {
     }
 
     @Test
+    fun `plancia - l'elenco porta anche l'indirizzo del server nella sua rete`() {
+        val devices = """"devices":[{"name":"Fisso","address":"10.66.0.2","connected":true,"lastContact":null}]"""
+        // rdpm-sync 1.3.1 o più recente: l'indirizzo di adesso.
+        server.enqueue(json(200, """{"network":"10.66.0.0/24","lanEndpoint":"192.168.1.170:51820",$devices}"""))
+        val now = client.overviewWithLan("tok")
+        assertEquals("192.168.1.170:51820", now.lanEndpoint)
+        assertEquals(1, now.devices.size)
+        assertEquals("/v1/vpn/overview", server.takeRequest().path)
+        // Server più vecchio (campo assente), campo vuoto, non valido o di un altro tipo: vuoto, e l'elenco arriva lo stesso.
+        for (extra in listOf("", """"lanEndpoint":"",""", """"lanEndpoint":"casa.example:51820",""", """"lanEndpoint":"127.0.0.1:51820",""", """"lanEndpoint":51820,""", """"lanEndpoint":null,""")) {
+            server.enqueue(json(200, """{$extra$devices}"""))
+            val old = client.overviewWithLan("tok")
+            assertEquals(extra, "", old.lanEndpoint)
+            assertEquals(extra, 1, old.devices.size)
+        }
+    }
+
+    @Test
     fun `rinomina e togli dalla rete - nomi con spazi nel percorso`() {
         server.enqueue(json(200, """{"name":"Studio Nuovo","address":"10.66.0.2/32"}"""))
         server.enqueue(MockResponse().setResponseCode(204))
