@@ -46,8 +46,12 @@ class Transfers(
     /** Dove girano i salvataggi automatici: fuori dal giro del [Poller], che non deve aspettare un file grande. */
     private val background: (() -> Unit) -> Unit = { it() },
 ) {
-    private val _texts = MutableStateFlow(ReceivedTexts.trim(store.pendingTexts(), System.currentTimeMillis()) { it.receivedEpochMs })
+    private val _texts = MutableStateFlow(tidy(store.pendingTexts()))
     val texts: StateFlow<List<PendingText>> = _texts.asStateFlow()
+
+    /** Mai due volte lo stesso testo (la chat usa l'id come chiave) e mai oltre i limiti di [ReceivedTexts]. */
+    private fun tidy(list: List<PendingText>): List<PendingText> =
+        ReceivedTexts.trim(list.distinctBy { it.id }, System.currentTimeMillis()) { it.receivedEpochMs }
 
     /** Fino a quando i testi sono già stati visti (la chat è stata aperta): quelli arrivati dopo sono «nuovi». */
     private val _textsSeenUpTo = MutableStateFlow(store.textsSeenUpToMs)
@@ -306,7 +310,7 @@ class Transfers(
 
     @Synchronized
     private fun updateTexts(change: (List<PendingText>) -> List<PendingText>) {
-        val next = ReceivedTexts.trim(change(_texts.value), System.currentTimeMillis()) { it.receivedEpochMs }
+        val next = tidy(change(_texts.value))
         _texts.value = next
         store.savePendingTexts(next)
     }
