@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
+import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 
 /** Le azioni su un PC della plancia. Ogni voce dice perché non si può, se non si può. */
 data class PcSheetActions(
@@ -39,6 +41,7 @@ data class PcSheetActions(
     val rename: () -> Unit,
     val remove: () -> Unit,
     val follow: () -> Unit,
+    val update: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -52,6 +55,7 @@ fun PcSheet(
     followed: Boolean,
     vpnUp: Boolean,
     actions: PcSheetActions,
+    canUpdate: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -72,6 +76,9 @@ fun PcSheet(
                 }
             }
             Item(Icons.Filled.Share, "Copia indirizzo", row.address, true) { onDismiss(); actions.copyAddress() }
+            if (mine && canUpdate) {
+                Item(Icons.Filled.Refresh, RemoteUpdate.MENU, RemoteUpdate.HINT, true) { onDismiss(); actions.update() }
+            }
             if (mine) {
                 Item(Icons.Filled.Edit, "Rinomina…", null, true) { onDismiss(); actions.rename() }
                 Item(

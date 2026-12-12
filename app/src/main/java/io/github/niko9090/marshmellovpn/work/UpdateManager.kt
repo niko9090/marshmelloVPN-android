@@ -12,6 +12,7 @@ import io.github.niko9090.marshmellovpn.core.AppInfo
 import io.github.niko9090.marshmellovpn.core.AppVersion
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.ReleaseInfo
+import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.Sha256Sums
 import io.github.niko9090.marshmellovpn.core.UpdateCheckStatus
 import io.github.niko9090.marshmellovpn.core.UpdateChecker
@@ -76,6 +77,73 @@ class UpdateManager(private val context: Context, private val store: Store, priv
 
     /** L'app è davanti (tra onStart e onStop della sua activity). */
     @Volatile var foreground = false
+
+    /** Manda un testo a un dispositivo dell'account (l'esito di un aggiornamento chiesto da lì); vero se è partito. */
+    var sendReply: (to: String, text: String) -> Boolean = { _, _ -> false }
+
+    /** Il nome di questo telefono nell'account. */
+    var myName: () -> String = { "" }
+
+    /**
+     * «Aggiorna marshmelloVPN» chiesto da un altro dispositivo: guarda GitHub; se c'è una versione nuova la scarica e la
+     * installa come l'aggiornamento normale (senza conferma, se Android lo permette) e si ricorda a chi mandare l'esito;
+     * altrimenti risponde subito.
+     */
+    fun remoteUpdate(requester: String) {
+        scope.launch {
+            job?.join()
+            val release = try {
+                fetchLatest()
+            } catch (_: Exception) {
+                sendReply(requester, RemoteUpdate.failedReply(myName(), RemoteUpdate.CHECK_WHY))
+                return@launch
+            }
+            store.lastUpdateCheckEpochMs = System.currentTimeMillis()
+            val result = UpdateChecker.evaluate(release, current)
+            when (result.status) {
+                UpdateCheckStatus.UpToDate -> sendReply(requester, RemoteUpdate.upToDateReply(myName(), BuildConfig.VERSION_NAME))
+                UpdateCheckStatus.Unavailable -> sendReply(requester, RemoteUpdate.failedReply(myName(), "Non c'è una versione pubblicata da installare."))
+                UpdateCheckStatus.NewerAvailable -> {
+                    val newest = result.release!!
+                    store.remoteUpdateBy = requester
+                    store.remoteUpdateTarget = newest.version.toString()
+                    store.remoteUpdateAtMs = System.currentTimeMillis()
+                    job = scope.launch { download(newest) }
+                }
+            }
+        }
+    }
+
+    /** Dopo il riavvio dell'app aggiornata: «aggiornata alla …» a chi l'aveva chiesto (una volta sola). Vero se non resta niente da mandare. */
+    fun replyAfterRemoteUpdate(): Boolean {
+        val to = store.remoteUpdateBy
+        if (to.isEmpty()) return true
+        val target = AppVersion.parse(store.remoteUpdateTarget)
+        val age = System.currentTimeMillis() - store.remoteUpdateAtMs
+        if (target == null || age !in 0..RemoteUpdate.REPLY_MAX_AGE_MS) {
+            clearRemote()
+            return true
+        }
+        if (current < target) return true // non ancora installata: se va male lo dice [fail]
+        if (!sendReply(to, RemoteUpdate.updatedReply(myName(), BuildConfig.VERSION_NAME))) return false
+        clearRemote()
+        return true
+    }
+
+    private fun clearRemote() {
+        store.remoteUpdateBy = ""
+        store.remoteUpdateTarget = ""
+    }
+
+    /** Un errore: nella striscia e, se l'aggiornamento l'aveva chiesto un altro dispositivo, a lui. */
+    private fun fail(text: String, release: ReleaseInfo?) {
+        _ui.value = UpdateUi.Failed(text, release)
+        val to = store.remoteUpdateBy
+        if (to.isNotEmpty()) {
+            clearRemote()
+            scope.launch { sendReply(to, RemoteUpdate.failedReply(myName(), text)) } // rete: mai sul thread principale
+        }
+    }
 
     /** All'avvio: se l'ultima installazione è andata, «Fatto! …» con le novità. */
     fun onStart() {
@@ -186,7 +254,7 @@ class UpdateManager(private val context: Context, private val store: Store, priv
         val apk = release.apkAsset
         val sums = release.checksumsAsset
         if (apk == null || sums == null) {
-            _ui.value = UpdateUi.Failed("La versione ${release.version} non ha il file da installare o le impronte: scaricala dalla pagina delle release.", release)
+            fail("La versione ${release.version} non ha il file da installare o le impronte: scaricala dalla pagina delle release.", release)
             return
         }
         val dir = File(context.cacheDir, "aggiornamento").apply { mkdirs() }
@@ -220,13 +288,13 @@ class UpdateManager(private val context: Context, private val store: Store, priv
             _ui.value = UpdateUi.Working(PlanciaText.VERIFYING_TEXT)
             if (!Sha256Sums.verify(file, expected)) {
                 file.delete()
-                _ui.value = UpdateUi.Failed("Il file scaricato non corrisponde all'impronta pubblicata: aggiornamento annullato.", release)
+                fail("Il file scaricato non corrisponde all'impronta pubblicata: aggiornamento annullato.", release)
                 return
             }
             install(release, file)
         } catch (e: Exception) {
             file.delete()
-            _ui.value = UpdateUi.Failed("Aggiornamento non riuscito: ${e.message ?: "errore di rete"}.", release)
+            fail("Aggiornamento non riuscito: ${e.message ?: "errore di rete"}.", release)
         }
     }
 
@@ -242,6 +310,10 @@ class UpdateManager(private val context: Context, private val store: Store, priv
     private fun install(release: ReleaseInfo, file: File) {
         if (!context.packageManager.canRequestPackageInstalls()) {
             _ui.value = UpdateUi.NeedsPermission(release.version)
+            store.remoteUpdateBy.takeIf { it.isNotEmpty() }?.let { to ->
+                clearRemote()
+                sendReply(to, RemoteUpdate.failedReply(myName(), RemoteUpdate.PERMISSION_WHY))
+            }
             return
         }
         _ui.value = UpdateUi.Working(PlanciaText.installingText(release.version))
@@ -277,7 +349,7 @@ class UpdateManager(private val context: Context, private val store: Store, priv
             }
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 if (confirm == null) {
-                    _ui.value = UpdateUi.Failed("Android non ha dato la finestra di installazione.", pending)
+                    fail("Android non ha dato la finestra di installazione.", pending)
                     return
                 }
                 confirmIntent = confirm
@@ -285,18 +357,22 @@ class UpdateManager(private val context: Context, private val store: Store, priv
                 // Da dietro Android non apre finestre: notifica e pulsante «Installa» nella striscia.
                 _ui.value = UpdateUi.NeedsConfirmation(version, launchNow = foreground)
                 if (!foreground) notifications.updateReady(version.toString())
+                // Chiesto da un altro dispositivo: gli si dice che sul telefono serve un tocco (l'esito arriva dopo).
+                store.remoteUpdateBy.takeIf { it.isNotEmpty() }?.let { to ->
+                    scope.launch { sendReply(to, RemoteUpdate.confirmReply(myName(), version.toString())) }
+                }
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 confirmIntent = null
                 notifications.cancelUpdateReady()
                 store.updatingTo = null
-                _ui.value = UpdateUi.Failed("Installazione annullata.", pending)
+                fail("Installazione annullata.", pending)
             }
             else -> {
                 confirmIntent = null
                 notifications.cancelUpdateReady()
                 store.updatingTo = null
-                _ui.value = UpdateUi.Failed("Installazione non riuscita${message?.let { ": $it" } ?: ""}.", pending)
+                fail("Installazione non riuscita${message?.let { ": $it" } ?: ""}.", pending)
             }
         }
     }

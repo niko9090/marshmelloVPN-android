@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,6 +74,17 @@ class AppGraph(app: Application) {
         tunnel.onExitProblem = { text -> if (text != null) notifications.exitProblem(text) else notifications.cancelExitProblem() }
         tunnel.onStopped = { permissionLost -> tailscale.afterStop(permissionLost) }
         networks.start()
+        // «Aggiorna marshmelloVPN» fra i dispositivi dell'account: il comando arriva dai trasferimenti, l'esito torna come testo
+        transfers.onUpdateCommand = { from -> updates.remoteUpdate(from) }
+        updates.sendReply = { to, text -> transfers.sendQuietText(to, text) }
+        updates.myName = { transfers.myName() }
+        // dopo un aggiornamento chiesto da lontano: «aggiornata alla …» (si riprova per qualche minuto se la rete non c'è ancora)
+        scope.launch(Dispatchers.IO) {
+            repeat(20) {
+                delay(15_000)
+                if (updates.replyAfterRemoteUpdate()) return@launch
+            }
+        }
         poller.start(scope)
         // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.
         TunnelManager.setAlwaysOnHandler {

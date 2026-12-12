@@ -8,6 +8,7 @@ import io.github.niko9090.marshmellovpn.core.AutoReceive
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.IncomingFile
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
+import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.StreamBody
 import io.github.niko9090.marshmellovpn.core.SyncServerException
 import io.github.niko9090.marshmellovpn.core.SyncUnreachableException
@@ -75,6 +76,34 @@ class Transfers(
     private val attempts = ConcurrentHashMap<String, AutoReceive.Attempt>()
     private val savingAlone = AtomicBoolean(false)
 
+    /** Un altro dispositivo ha chiesto «Aggiorna marshmelloVPN» (lo collega [AppGraph] all'aggiornamento). */
+    @Volatile var onUpdateCommand: (from: String) -> Unit = {}
+
+    /** Il nome di questo telefono nell'account. */
+    fun myName(): String = me() ?: ""
+
+    /** «Aggiorna marshmelloVPN» a un altro dispositivo dell'account. Restituisce il messaggio di errore, o null se è partito. */
+    fun sendUpdateCommand(to: String): String? {
+        val me = me() ?: return "Serve l'accesso all'account."
+        return try {
+            session.call { c, t -> c.sendBytes(t, me, to, RemoteUpdate.FILE_NAME, RemoteUpdate.body(me)) }
+            null
+        } catch (e: Exception) {
+            FileModel.sendError(e)
+        }
+    }
+
+    /** Un testo a un dispositivo dell'account senza messaggi per l'utente (l'esito di un aggiornamento); vero se è partito. */
+    fun sendQuietText(to: String, text: String): Boolean {
+        val me = me() ?: return false
+        return try {
+            session.call { c, t -> c.sendBytes(t, me, to, VpnTextMessage.FILE_NAME, VpnTextMessage.encode(text)) }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Il nome del telefono nella VPN (serve al server per sapere chi siamo), se c'è un account. */
     private fun me(): String? = store.profile?.takeIf { !it.manual && store.signedIn }?.deviceName?.takeIf { it.isNotEmpty() }
 
@@ -83,7 +112,20 @@ class Transfers(
     /** Guarda cosa è arrivato: scarica i testi, salva (o annuncia) i file nuovi, dimentica quelli spariti dal server. */
     fun check() {
         val me = me() ?: return
-        val list = session.call { c, t -> c.listIncoming(t, me) }
+        val all = session.call { c, t -> c.listIncoming(t, me) }
+        // «Aggiorna marshmelloVPN» da un altro dispositivo: si ritira dal server (così non torna) e si passa all'aggiornamento
+        for (f in all.filter { RemoteUpdate.isCommand(it) }) {
+            if (!busy.add(f.id)) continue
+            try {
+                session.call { c, t -> c.acceptBytes(t, me, f) }
+                onUpdateCommand(f.from)
+            } catch (_: Exception) {
+                // Riprovo al prossimo giro.
+            } finally {
+                busy.remove(f.id)
+            }
+        }
+        val list = all.filter { !RemoteUpdate.isCommand(it) }
         val knownTexts = _texts.value.map { it.id }.toSet()
         for (f in list.filter { VpnTextMessage.isTextMessage(it) }) {
             if (f.id in knownTexts || !busy.add(f.id)) continue

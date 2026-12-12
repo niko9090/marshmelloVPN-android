@@ -63,6 +63,7 @@ import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
+import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.work.sensitiveClip
 
@@ -73,6 +74,7 @@ private sealed interface HomeDialog {
     data class SendText(val row: DashboardRow, val initial: String) : HomeDialog
     data class RenamePc(val row: DashboardRow) : HomeDialog
     data class RemovePc(val row: DashboardRow) : HomeDialog
+    data class UpdateAll(val rows: List<DashboardRow>) : HomeDialog
     data class Notes(val notes: String) : HomeDialog
     data class SignOutFailed(val message: String) : HomeDialog
     data object RenamePhone : HomeDialog
@@ -187,6 +189,10 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                                 onClick = { menu = false; vm.changeAskBeforeSaving(!vm.askBeforeSaving) },
                             )
                             DropdownMenuItem(text = { Text("Controlla aggiornamenti") }, onClick = { menu = false; vm.checkUpdates() })
+                            val others = rows.filter { PlanciaModel.isMine(it, user) && !it.isThisDevice }
+                            if (others.isNotEmpty()) {
+                                DropdownMenuItem(text = { Text(RemoteUpdate.MENU_ALL) }, onClick = { menu = false; dialog = HomeDialog.UpdateAll(others) })
+                            }
                             DropdownMenuItem(text = { Text("Rinomina il telefono…") }, onClick = { menu = false; dialog = HomeDialog.RenamePhone })
                             DropdownMenuItem(text = { Text("Cambia account…") }, onClick = { menu = false; vm.changingAccount = true })
                             DropdownMenuItem(text = { Text("Importa file di configurazione…") }, onClick = { menu = false; onImport() })
@@ -325,7 +331,9 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                 rename = { dialog = HomeDialog.RenamePc(row) },
                 remove = { dialog = HomeDialog.RemovePc(row) },
                 follow = { vm.toggleFollow(row) },
+                update = { vm.remoteUpdate(listOf(row)) },
             ),
+            canUpdate = !row.isThisDevice,
             onDismiss = { selected = null },
         )
     }
@@ -362,6 +370,10 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
             "Rinomina ${d.row.name}", "Nuovo nome", d.row.name, "Rinomina",
             onConfirm = { vm.rename(d.row, it) }, onDismiss = { dialog = null },
             validate = { if (DeviceNames.isValid(it.trim())) null else "Lettere senza accenti, numeri, spazi, - _ . (al massimo 64)." },
+        )
+        is HomeDialog.UpdateAll -> ConfirmDialog(
+            RemoteUpdate.MENU, RemoteUpdate.askAllText(d.rows.size), "Aggiorna",
+            onConfirm = { vm.remoteUpdate(d.rows) }, onDismiss = { dialog = null },
         )
         is HomeDialog.RemovePc -> ConfirmDialog(
             "Togli dalla rete", "Tolgo «${d.row.name}» dalla rete? Per tornare dovrà registrarsi di nuovo.", "Togli",

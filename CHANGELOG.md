@@ -1,5 +1,17 @@
 # Novità di marshmelloVPN per Android
 
+## 1.3.0
+
+**Aggiornare gli altri dispositivi dal telefono, e il telefono da un PC**
+- Tocca un PC o un telefono del tuo account: «Aggiorna marshmelloVPN». Gli chiede di installare l'ultima versione
+  pubblicata (i PC Windows dalla 2.6.0 lo fanno senza nessuna conferma). Dal menu in alto, «Aggiorna marshmelloVPN su
+  tutti i dispositivi…» lo chiede a tutti in una volta.
+- Vale anche al contrario: se un PC (o un altro telefono) chiede l'aggiornamento a questo telefono, marshmelloVPN
+  scarica l'ultima versione, la verifica e la installa da sola quando Android lo permette; altrimenti c'è la notifica
+  «Aggiornamento pronto» da toccare.
+- Chi l'ha chiesto riceve un messaggio con l'esito: aggiornata, già aggiornata, serve un tocco sul telefono o il motivo.
+- Solo fra dispositivi del tuo account, e solo l'ultima versione ufficiale su GitHub con l'impronta controllata.
+
 ## 1.2.0
 
 **I testi ricevuti in una chat, i file senza «Accetta»**

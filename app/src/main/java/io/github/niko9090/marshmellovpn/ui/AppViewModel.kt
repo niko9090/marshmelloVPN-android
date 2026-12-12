@@ -11,6 +11,7 @@ import io.github.niko9090.marshmellovpn.MarshmelloApp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.ExitState
 import io.github.niko9090.marshmellovpn.core.FileModel
+import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.ImportSummary
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.SyncErrorText
@@ -434,6 +435,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendText(to: DashboardRow, text: String) = work("Invio il testo a ${to.name}…") {
         say(io { graph.transfers.sendText(to.device, text) })
+    }
+
+    /** «Aggiorna marshmelloVPN» a uno o più dispositivi dell'account: ognuno risponde con un testo quando ha finito. */
+    fun remoteUpdate(targets: List<DashboardRow>) = work(if (targets.size == 1) "Chiedo a ${targets[0].name} di aggiornarsi…" else "Chiedo a ${targets.size} dispositivi di aggiornarsi…") {
+        val errors = io { targets.mapNotNull { r -> graph.transfers.sendUpdateCommand(r.device)?.let { "${r.name}: $it" } } }
+        val sent = targets.size - errors.size
+        val done = if (targets.size == 1 && sent == 1) RemoteUpdate.sentText(targets[0].name) else RemoteUpdate.sentAllText(sent)
+        say(
+            when {
+                errors.isEmpty() -> done
+                sent > 0 -> "$done Non inviata a ${errors.joinToString("; ")}"
+                else -> "Richiesta non inviata. ${errors.joinToString("; ")}"
+            },
+        )
     }
 
     fun accept(id: String) {

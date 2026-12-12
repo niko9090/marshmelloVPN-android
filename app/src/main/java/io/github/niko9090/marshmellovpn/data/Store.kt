@@ -187,6 +187,19 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         get() = prefs.getString(K_UPDATE_NOTES, "") ?: ""
         set(value) = prefs.edit().putString(K_UPDATE_NOTES, value).apply()
 
+    /** «Aggiorna marshmelloVPN» chiesto da un altro dispositivo: a chi mandare l'esito, verso quale versione e quando. */
+    var remoteUpdateBy: String
+        get() = prefs.getString(K_REMOTE_BY, "") ?: ""
+        set(value) = prefs.edit().putString(K_REMOTE_BY, value).apply()
+
+    var remoteUpdateTarget: String
+        get() = prefs.getString(K_REMOTE_TARGET, "") ?: ""
+        set(value) = prefs.edit().putString(K_REMOTE_TARGET, value).apply()
+
+    var remoteUpdateAtMs: Long
+        get() = prefs.getLong(K_REMOTE_AT, 0)
+        set(value) = prefs.edit().putLong(K_REMOTE_AT, value).apply()
+
     var lastUpdateCheckEpochMs: Long
         get() = prefs.getLong(K_UPDATE_CHECK, 0)
         set(value) = prefs.edit().putLong(K_UPDATE_CHECK, value).apply()
@@ -225,5 +238,8 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_UPDATING_TO = "aggiornamento.versione"
         const val K_UPDATE_NOTES = "aggiornamento.note"
         const val K_UPDATE_CHECK = "aggiornamento.controllo"
+        const val K_REMOTE_BY = "aggiornamento.chiestoDa"
+        const val K_REMOTE_TARGET = "aggiornamento.chiestoVersione"
+        const val K_REMOTE_AT = "aggiornamento.chiestoQuando"
     }
 }
