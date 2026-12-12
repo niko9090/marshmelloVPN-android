@@ -78,6 +78,7 @@ class AppGraph(app: Application) {
         transfers.onUpdateCommand = { from -> updates.remoteUpdate(from) }
         updates.sendReply = { to, text -> transfers.sendQuietText(to, text) }
         updates.myName = { transfers.myName() }
+        updates.sendStatus = { to, body -> transfers.sendStatus(to, body) }
         // dopo un aggiornamento chiesto da lontano: «aggiornata alla …» (si riprova per qualche minuto se la rete non c'è ancora)
         scope.launch(Dispatchers.IO) {
             repeat(20) {

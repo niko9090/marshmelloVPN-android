@@ -116,6 +116,7 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
 
     val vpnUp = snapshot.phase == TunnelPhase.Up
     val user = vm.username
+    val remoteUpdates by vm.remoteUpdates.collectAsState()
     @Suppress("UNUSED_VARIABLE") val version = vm.accountVersion // ricompone dopo un cambio di account o di nome
     val rows = PlanciaModel.withThisDevice(view.rows, vm.myAddress, vpnUp)
     val shown = rows.filter { DashboardModel.matches(it, query) }
@@ -305,7 +306,12 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                 }
             }
             items(shown, key = { "pc-" + it.device + it.address }) { row ->
-                PcRow(row, PlanciaModel.isMine(row, user), vm.followed.any { it.equals(row.device, ignoreCase = true) }) { selected = row }
+                val canUpdate = PlanciaModel.isMine(row, user) && !row.isThisDevice
+                PcRow(
+                    row, PlanciaModel.isMine(row, user), vm.followed.any { it.equals(row.device, ignoreCase = true) },
+                    update = remoteUpdates[row.device.lowercase()],
+                    onUpdate = if (canUpdate) ({ vm.remoteUpdate(listOf(row)) }) else null,
+                ) { selected = row }
             }
             if (shown.isEmpty() && rows.isNotEmpty()) {
                 item { Text("Nessun PC corrisponde a «$query».", color = MaterialTheme.colorScheme.onSurfaceVariant) }

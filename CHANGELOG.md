@@ -1,5 +1,13 @@
 # Novità di marshmelloVPN per Android
 
+## 1.4.0
+
+**Aggiornamento da lontano: barra, versione confermata e pulsante sulla riga**
+- Sulla riga di ogni dispositivo del tuo account c'è il pulsante ⟳: lo tocchi e si aggiorna, senza aprire la scheda.
+- Sotto la riga compare la barra: controllo, scarico con la percentuale, verifica, installazione. Alla fine «Fatto: gira la
+  2.7.0», scritto dal programma nuovo appena parte là, cioè la versione che gira davvero.
+- Funziona con i PC dalla 2.7.0 e con i telefoni dalla 1.4.0.
+
 ## 1.3.0
 
 **Aggiornare gli altri dispositivi dal telefono, e il telefono da un PC**

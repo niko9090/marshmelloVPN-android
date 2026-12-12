@@ -13,6 +13,8 @@ import io.github.niko9090.marshmellovpn.core.AppVersion
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.ReleaseInfo
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
+import io.github.niko9090.marshmellovpn.core.RemoteUpdateStatus
+import io.github.niko9090.marshmellovpn.core.UpdatePhase
 import io.github.niko9090.marshmellovpn.core.Sha256Sums
 import io.github.niko9090.marshmellovpn.core.UpdateCheckStatus
 import io.github.niko9090.marshmellovpn.core.UpdateChecker
@@ -84,6 +86,32 @@ class UpdateManager(private val context: Context, private val store: Store, priv
     /** Il nome di questo telefono nell'account. */
     var myName: () -> String = { "" }
 
+    /** Manda un passo dell'aggiornamento (barra) a chi l'ha chiesto; vero se è partito. */
+    var sendStatus: (to: String, body: ByteArray) -> Boolean = { _, _ -> false }
+
+    private var relay: Job? = null
+
+    /** Finché dura l'aggiornamento chiesto da [to], gli manda a che punto è (lo scaricamento ogni 10%). */
+    private fun startRelay(to: String, target: String) {
+        relay?.cancel()
+        relay = scope.launch {
+            var last: RemoteUpdateStatus? = null
+            ui.collect { u ->
+                val s = when (u) {
+                    is UpdateUi.Downloading -> RemoteUpdateStatus(UpdatePhase.SCARICO, (u.fraction * 100).toInt(), target)
+                    is UpdateUi.Working -> if (u.text == PlanciaText.VERIFYING_TEXT) RemoteUpdateStatus(UpdatePhase.VERIFICA, 100, target)
+                        else if (u.text == PlanciaText.CHECKING_TEXT) null else RemoteUpdateStatus(UpdatePhase.INSTALLO, 100, target)
+                    is UpdateUi.NeedsConfirmation -> RemoteUpdateStatus(UpdatePhase.CONFERMA, 100, target)
+                    is UpdateUi.NeedsPermission -> RemoteUpdateStatus(UpdatePhase.ERRORE, 100, BuildConfig.VERSION_NAME, RemoteUpdate.PERMISSION_WHY)
+                    is UpdateUi.Failed -> RemoteUpdateStatus(UpdatePhase.ERRORE, 100, BuildConfig.VERSION_NAME, u.text)
+                    else -> null
+                }
+                if (s != null && RemoteUpdate.worthSending(last, s) && sendStatus(to, RemoteUpdate.statusBody(s.phase, s.percent, s.version, s.text))) last = s
+                if (s != null && RemoteUpdate.isFinal(s.phase)) relay?.cancel()
+            }
+        }
+    }
+
     /**
      * «Aggiorna marshmelloVPN» chiesto da un altro dispositivo: guarda GitHub; se c'è una versione nuova la scarica e la
      * installa come l'aggiornamento normale (senza conferma, se Android lo permette) e si ricorda a chi mandare l'esito;
@@ -92,22 +120,32 @@ class UpdateManager(private val context: Context, private val store: Store, priv
     fun remoteUpdate(requester: String) {
         scope.launch {
             job?.join()
+            val me = BuildConfig.VERSION_NAME
+            sendStatus(requester, RemoteUpdate.statusBody(UpdatePhase.CONTROLLO, 0, me))
             val release = try {
                 fetchLatest()
             } catch (_: Exception) {
+                sendStatus(requester, RemoteUpdate.statusBody(UpdatePhase.ERRORE, 100, me, RemoteUpdate.CHECK_WHY))
                 sendReply(requester, RemoteUpdate.failedReply(myName(), RemoteUpdate.CHECK_WHY))
                 return@launch
             }
             store.lastUpdateCheckEpochMs = System.currentTimeMillis()
             val result = UpdateChecker.evaluate(release, current)
             when (result.status) {
-                UpdateCheckStatus.UpToDate -> sendReply(requester, RemoteUpdate.upToDateReply(myName(), BuildConfig.VERSION_NAME))
-                UpdateCheckStatus.Unavailable -> sendReply(requester, RemoteUpdate.failedReply(myName(), "Non c'è una versione pubblicata da installare."))
+                UpdateCheckStatus.UpToDate -> {
+                    sendStatus(requester, RemoteUpdate.statusBody(UpdatePhase.GIA, 100, me))
+                    sendReply(requester, RemoteUpdate.upToDateReply(myName(), me))
+                }
+                UpdateCheckStatus.Unavailable -> {
+                    sendStatus(requester, RemoteUpdate.statusBody(UpdatePhase.ERRORE, 100, me, "Non c'è una versione pubblicata."))
+                    sendReply(requester, RemoteUpdate.failedReply(myName(), "Non c'è una versione pubblicata da installare."))
+                }
                 UpdateCheckStatus.NewerAvailable -> {
                     val newest = result.release!!
                     store.remoteUpdateBy = requester
                     store.remoteUpdateTarget = newest.version.toString()
                     store.remoteUpdateAtMs = System.currentTimeMillis()
+                    startRelay(requester, newest.version.toString())
                     job = scope.launch { download(newest) }
                 }
             }
@@ -125,6 +163,8 @@ class UpdateManager(private val context: Context, private val store: Store, priv
             return true
         }
         if (current < target) return true // non ancora installata: se va male lo dice [fail]
+        // è l'app nuova che parla: la versione è quella che gira davvero
+        if (!sendStatus(to, RemoteUpdate.statusBody(UpdatePhase.FATTO, 100, BuildConfig.VERSION_NAME))) return false
         if (!sendReply(to, RemoteUpdate.updatedReply(myName(), BuildConfig.VERSION_NAME))) return false
         clearRemote()
         return true

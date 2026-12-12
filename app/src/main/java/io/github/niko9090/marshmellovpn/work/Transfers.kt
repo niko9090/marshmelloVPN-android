@@ -9,6 +9,9 @@ import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.IncomingFile
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
+import io.github.niko9090.marshmellovpn.core.RemoteUpdateEntry
+import io.github.niko9090.marshmellovpn.core.RemoteUpdateStatus
+import io.github.niko9090.marshmellovpn.core.UpdatePhase
 import io.github.niko9090.marshmellovpn.core.StreamBody
 import io.github.niko9090.marshmellovpn.core.SyncServerException
 import io.github.niko9090.marshmellovpn.core.SyncUnreachableException
@@ -76,6 +79,37 @@ class Transfers(
     private val attempts = ConcurrentHashMap<String, AutoReceive.Attempt>()
     private val savingAlone = AtomicBoolean(false)
 
+    private val _remoteUpdates = MutableStateFlow<Map<String, RemoteUpdateEntry>>(emptyMap())
+
+    /** A che punto sono gli aggiornamenti chiesti da qui agli altri dispositivi (chiave: nome del dispositivo, minuscolo). */
+    val remoteUpdates: StateFlow<Map<String, RemoteUpdateEntry>> = _remoteUpdates.asStateFlow()
+
+    fun requested(device: String, name: String) {
+        _remoteUpdates.value = _remoteUpdates.value + (device.lowercase() to RemoteUpdateEntry(name, 0, RemoteUpdate.REQUESTED_LINE, final = false, failed = false))
+    }
+
+    fun forgetUpdate(device: String) {
+        _remoteUpdates.value = _remoteUpdates.value - device.lowercase()
+    }
+
+    private fun report(from: String, s: RemoteUpdateStatus) {
+        val name = _remoteUpdates.value[from.lowercase()]?.name ?: from
+        _remoteUpdates.value = _remoteUpdates.value + (from.lowercase() to RemoteUpdateEntry(
+            name, RemoteUpdate.overall(s), RemoteUpdate.statusLine(s), RemoteUpdate.isFinal(s.phase), s.phase == UpdatePhase.ERRORE,
+        ))
+    }
+
+    /** Un passo dell'aggiornamento a chi l'ha chiesto; vero se è partito. */
+    fun sendStatus(to: String, body: ByteArray): Boolean {
+        val me = me() ?: return false
+        return try {
+            session.call { c, t -> c.sendBytes(t, me, to, RemoteUpdate.STATUS_FILE_NAME, body) }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Un altro dispositivo ha chiesto «Aggiorna marshmelloVPN» (lo collega [AppGraph] all'aggiornamento). */
     @Volatile var onUpdateCommand: (from: String) -> Unit = {}
 
@@ -114,18 +148,22 @@ class Transfers(
         val me = me() ?: return
         val all = session.call { c, t -> c.listIncoming(t, me) }
         // «Aggiorna marshmelloVPN» da un altro dispositivo: si ritira dal server (così non torna) e si passa all'aggiornamento
-        for (f in all.filter { RemoteUpdate.isCommand(it) }) {
+        for (f in all.filter { RemoteUpdate.isControl(it) }) {
             if (!busy.add(f.id)) continue
             try {
-                session.call { c, t -> c.acceptBytes(t, me, f) }
-                onUpdateCommand(f.from)
+                val body = session.call { c, t -> c.acceptBytes(t, me, f) }
+                if (RemoteUpdate.isStatus(f)) {
+                    RemoteUpdate.parseStatus(body.toString(Charsets.UTF_8))?.let { report(f.from, it) }
+                } else {
+                    onUpdateCommand(f.from)
+                }
             } catch (_: Exception) {
                 // Riprovo al prossimo giro.
             } finally {
                 busy.remove(f.id)
             }
         }
-        val list = all.filter { !RemoteUpdate.isCommand(it) }
+        val list = all.filter { !RemoteUpdate.isControl(it) }
         val knownTexts = _texts.value.map { it.id }.toSet()
         for (f in list.filter { VpnTextMessage.isTextMessage(it) }) {
             if (f.id in knownTexts || !busy.add(f.id)) continue

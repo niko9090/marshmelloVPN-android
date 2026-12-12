@@ -22,6 +22,24 @@ class AggiornaDaLontanoTest {
     }
 
     @Test
+    fun avanzamentoComeSuWindows() {
+        val s = RemoteUpdate.parseStatus(RemoteUpdate.statusBody(UpdatePhase.SCARICO, 45, "2.7.0").toString(Charsets.UTF_8))!!
+        assertEquals(RemoteUpdateStatus(UpdatePhase.SCARICO, 45, "2.7.0", ""), s)
+        assertEquals("Scarico la 2.7.0… 45%", RemoteUpdate.statusLine(s))
+        assertEquals(41, RemoteUpdate.overall(s))
+        // lo stesso testo che scrive Windows
+        assertEquals(UpdatePhase.FATTO, RemoteUpdate.parseStatus("fatto|100|2.7.0|")!!.phase)
+        assertEquals("Fatto: gira la 2.7.0.", RemoteUpdate.statusLine(RemoteUpdate.parseStatus("fatto|100|2.7.0|")!!))
+        assertEquals(UpdatePhase.GIA, RemoteUpdate.parseStatus("gia|100|2.7.0")!!.phase)
+        assertEquals(null, RemoteUpdate.parseStatus("boh|1|2"))
+        assertTrue(RemoteUpdate.isControl(cmd(RemoteUpdate.STATUS_FILE_NAME)))
+        assertFalse(RemoteUpdate.isCommand(cmd(RemoteUpdate.STATUS_FILE_NAME)))
+        val a = RemoteUpdateStatus(UpdatePhase.SCARICO, 11, "2.7.0")
+        assertFalse(RemoteUpdate.worthSending(a, a.copy(percent = 19)))
+        assertTrue(RemoteUpdate.worthSending(a, a.copy(percent = 20)))
+    }
+
+    @Test
     fun testiComeSuWindows() {
         assertEquals("S25: marshmelloVPN aggiornata alla 1.3.0.", RemoteUpdate.updatedReply("S25", "1.3.0"))
         assertEquals("S25: marshmelloVPN è già aggiornata (1.3.0).", RemoteUpdate.upToDateReply("S25", "1.3.0"))

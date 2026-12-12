@@ -437,9 +437,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         say(io { graph.transfers.sendText(to.device, text) })
     }
 
-    /** «Aggiorna marshmelloVPN» a uno o più dispositivi dell'account: ognuno risponde con un testo quando ha finito. */
+    /** A che punto sono gli aggiornamenti chiesti da qui (barra sotto la riga del dispositivo). */
+    val remoteUpdates = graph.transfers.remoteUpdates
+
+    /** «Aggiorna marshmelloVPN» a uno o più dispositivi dell'account: ognuno manda l'avanzamento e alla fine la versione. */
     fun remoteUpdate(targets: List<DashboardRow>) = work(if (targets.size == 1) "Chiedo a ${targets[0].name} di aggiornarsi…" else "Chiedo a ${targets.size} dispositivi di aggiornarsi…") {
-        val errors = io { targets.mapNotNull { r -> graph.transfers.sendUpdateCommand(r.device)?.let { "${r.name}: $it" } } }
+        val errors = io {
+            targets.mapNotNull { r ->
+                val err = graph.transfers.sendUpdateCommand(r.device)
+                if (err == null) graph.transfers.requested(r.device, r.name)
+                err?.let { "${r.name}: $it" }
+            }
+        }
         val sent = targets.size - errors.size
         val done = if (targets.size == 1 && sent == 1) RemoteUpdate.sentText(targets[0].name) else RemoteUpdate.sentAllText(sent)
         say(
