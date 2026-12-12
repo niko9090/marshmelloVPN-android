@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
         val token = intent.getStringExtra(Notifications.EXTRA_TOKEN) ?: return
         if (token != vm.graph.store.notificationToken) return
         when (intent.action) {
-            Notifications.ACTION_SHOW_TEXT -> vm.openTextId = intent.getStringExtra(Notifications.EXTRA_ID)
+            Notifications.ACTION_SHOW_TEXT -> vm.openMessages = true
             Notifications.ACTION_ACCEPT_FILE -> intent.getStringExtra(Notifications.EXTRA_ID)?.let { vm.accept(it) }
             Notifications.ACTION_SHOW_FILE -> vm.graph.poller.refreshNow()
             Notifications.ACTION_INSTALL_UPDATE -> vm.graph.updates.launchConfirmation(this)

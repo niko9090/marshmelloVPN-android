@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import io.github.niko9090.marshmellovpn.MarshmelloApp
+import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,8 +21,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val text = graph.transfers.findText(id) ?: return
                 val clipboard = context.getSystemService(ClipboardManager::class.java)
                 clipboard.setPrimaryClip(sensitiveClip("Testo da ${text.from}", text.text))
-                graph.transfers.dismissText(id)
-                Toast.makeText(context, "Testo copiato negli appunti.", Toast.LENGTH_SHORT).show()
+                // La notifica se ne va, il testo resta nella chat «Messaggi ricevuti».
+                graph.transfers.seenText(id)
+                Toast.makeText(context, ReceivedTexts.COPIED_TEXT, Toast.LENGTH_SHORT).show()
             }
             Notifications.ACTION_REJECT_FILE -> {
                 val pending = goAsync()

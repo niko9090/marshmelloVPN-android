@@ -113,18 +113,6 @@ fun SendTextDialog(to: String, initial: String, onSend: (String) -> Unit, onDism
     )
 }
 
-/** Un testo arrivato: lo si legge tutto e lo si copia. */
-@Composable
-fun TextMessageDialog(from: String, text: String, onCopy: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(VpnTextMessage.title(from)) },
-        text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { SelectionContainer { Text(text) } } },
-        confirmButton = { TextButton(onClick = { onDismiss(); onCopy() }) { Text("Copia negli appunti") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Chiudi") } },
-    )
-}
-
 /** A quale PC mandare quello che è stato condiviso da un'altra app. */
 @Composable
 fun PickPcDialog(title: String, rows: List<DashboardRow>, emptyText: String, onPick: (DashboardRow) -> Unit, onDismiss: () -> Unit) {

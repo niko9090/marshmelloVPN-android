@@ -8,15 +8,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -42,6 +46,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,8 +59,10 @@ import io.github.niko9090.marshmellovpn.core.DashboardModel
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.DashboardStatus
 import io.github.niko9090.marshmellovpn.core.DeviceNames
+import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.PlanciaText
+import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.work.sensitiveClip
 
@@ -66,17 +73,17 @@ private sealed interface HomeDialog {
     data class SendText(val row: DashboardRow, val initial: String) : HomeDialog
     data class RenamePc(val row: DashboardRow) : HomeDialog
     data class RemovePc(val row: DashboardRow) : HomeDialog
-    data class ShowText(val id: String) : HomeDialog
     data class Notes(val notes: String) : HomeDialog
     data class SignOutFailed(val message: String) : HomeDialog
     data object RenamePhone : HomeDialog
+    data object ClearTexts : HomeDialog
     data object SignOut : HomeDialog
     data object Info : HomeDialog
     data object RdpMissing : HomeDialog
     data object SignInAgain : HomeDialog
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
     val context = LocalContext.current
@@ -85,7 +92,9 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
     val view by vm.dashboard.collectAsState()
     val refreshing by vm.refreshing.collectAsState()
     val texts by vm.texts.collectAsState()
+    val textsSeenUpTo by vm.textsSeenUpTo.collectAsState()
     val files by vm.files.collectAsState()
+    val receiving by vm.receiving.collectAsState()
     val update by vm.update.collectAsState()
     val signInReason by vm.signInNeeded.collectAsState()
     val phoneRemoved by vm.phoneRemoved.collectAsState()
@@ -99,6 +108,9 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
     var filesTarget by remember { mutableStateOf<DashboardRow?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
+    var showMessages by rememberSaveable { mutableStateOf(false) }
+    val typing by rememberUpdatedState(WindowInsets.isImeVisible)
+    val newTexts = texts.filter { it.receivedEpochMs > textsSeenUpTo }
 
     val vpnUp = snapshot.phase == TunnelPhase.Up
     val user = vm.username
@@ -137,18 +149,26 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
         if (signInReason != null && dialog == null) dialog = HomeDialog.SignInAgain
     }
 
-    // Un testo nuovo con l'app aperta: si apre subito la finestra con «Copia negli appunti» (come su Windows).
-    var seenTexts by remember { mutableStateOf(texts.map { it.id }.toSet()) }
+    // Un testo nuovo con l'app aperta: si apre subito la chat «Messaggi ricevuti» (come su Windows). Non se si sta
+    // scrivendo (tastiera aperta o una finestra davanti): allora lo dice una riga in basso e il testo aspetta nella chat.
+    var knownTexts by remember { mutableStateOf(texts.map { it.id }.toSet()) }
     LaunchedEffect(texts) {
-        val fresh = texts.lastOrNull { it.id !in seenTexts }
-        seenTexts = texts.map { it.id }.toSet()
-        if (fresh != null && dialog == null) dialog = HomeDialog.ShowText(fresh.id)
+        val fresh = texts.lastOrNull { it.id !in knownTexts }
+        knownTexts = texts.map { it.id }.toSet()
+        if (fresh != null && !showMessages) {
+            if (dialog == null && !typing) showMessages = true else vm.say(ReceivedTexts.arrivedText(fresh.from))
+        }
     }
 
-    // Da una notifica: apri il testo o accetta il file.
-    LaunchedEffect(vm.openTextId) {
-        vm.openTextId?.let { dialog = HomeDialog.ShowText(it) }
-        vm.openTextId = null
+    // Dalla notifica di un testo: si apre la chat.
+    LaunchedEffect(vm.openMessages) {
+        if (vm.openMessages) showMessages = true
+        vm.openMessages = false
+    }
+
+    // Con la chat aperta i testi sono visti: via le notifiche e la scheda dei messaggi nuovi.
+    LaunchedEffect(showMessages, texts) {
+        if (showMessages) vm.textsSeen()
     }
 
     Scaffold(
@@ -160,6 +180,12 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                         IconButton(onClick = { vm.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "Aggiorna") }
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Altro") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text(ReceivedTexts.MENU) }, onClick = { menu = false; showMessages = true })
+                            DropdownMenuItem(
+                                text = { Text(FileModel.ASK_MENU) },
+                                trailingIcon = { if (vm.askBeforeSaving) Icon(Icons.Filled.Check, contentDescription = "Attivo") },
+                                onClick = { menu = false; vm.changeAskBeforeSaving(!vm.askBeforeSaving) },
+                            )
                             DropdownMenuItem(text = { Text("Controlla aggiornamenti") }, onClick = { menu = false; vm.checkUpdates() })
                             DropdownMenuItem(text = { Text("Rinomina il telefono…") }, onClick = { menu = false; dialog = HomeDialog.RenamePhone })
                             DropdownMenuItem(text = { Text("Cambia account…") }, onClick = { menu = false; vm.changingAccount = true })
@@ -228,17 +254,18 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                     }
                 }
             }
-            transfer?.let { p -> item { TransferCard(p) } }
-            items(texts, key = { "t-" + it.id }) { t ->
-                TextCard(
-                    t,
-                    onOpen = { dialog = HomeDialog.ShowText(t.id) },
-                    onCopy = { copy(t.from, t.text, sensitive = true); vm.dismissText(t.id); vm.say("Testo copiato negli appunti.") },
-                    onClose = { vm.dismissText(t.id) },
-                )
+            (transfer ?: receiving)?.let { p -> item { TransferCard(p) } }
+            newTexts.lastOrNull()?.let { last ->
+                item(key = "messaggi-nuovi") {
+                    NewMessagesCard(
+                        last, newTexts.size,
+                        onOpen = { showMessages = true },
+                        onCopy = { copy(last.from, last.text, sensitive = true); vm.say(ReceivedTexts.COPIED_TEXT) },
+                    )
+                }
             }
             items(files, key = { "f-" + it.id }) { f ->
-                FileCard(f, onAccept = { vm.accept(f.id) }, onReject = { vm.reject(f.id) }, enabled = transfer == null)
+                FileCard(f, asking = vm.askBeforeSaving, onAccept = { vm.accept(f.id) }, onReject = { vm.reject(f.id) }, enabled = transfer == null)
             }
 
             item {
@@ -303,6 +330,16 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
         )
     }
 
+    if (showMessages) {
+        MessagesSheet(
+            texts,
+            onCopy = { t -> copy(t.from, t.text, sensitive = true); vm.say(ReceivedTexts.COPIED_TEXT) },
+            onRemove = { t -> vm.removeText(t.id) },
+            onClear = { dialog = HomeDialog.ClearTexts },
+            onDismiss = { showMessages = false },
+        )
+    }
+
     vm.share?.let { share ->
         val targets = rows.filter { PlanciaModel.sendBlockReason(it, vm.myAddress, user) == null }
         val what = if (share.uris.isNotEmpty()) (if (share.uris.size == 1) "il file" else "${share.uris.size} file") else "il testo"
@@ -330,11 +367,10 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
             "Togli dalla rete", "Tolgo «${d.row.name}» dalla rete? Per tornare dovrà registrarsi di nuovo.", "Togli",
             onConfirm = { vm.remove(d.row) }, onDismiss = { dialog = null },
         )
-        is HomeDialog.ShowText -> {
-            val t = texts.firstOrNull { it.id == d.id }
-            LaunchedEffect(t) { if (t == null) dialog = null }
-            if (t != null) TextMessageDialog(t.from, t.text, onCopy = { copy(t.from, t.text, sensitive = true); vm.dismissText(t.id); vm.say("Testo copiato negli appunti.") }, onDismiss = { dialog = null })
-        }
+        HomeDialog.ClearTexts -> ConfirmDialog(
+            ReceivedTexts.CLEAR_TITLE, ReceivedTexts.CLEAR_TEXT, "Svuota",
+            onConfirm = { vm.clearTexts() }, onDismiss = { dialog = null },
+        )
         is HomeDialog.Notes -> MessageDialog("Cosa c'è di nuovo", d.notes, onDismiss = { dialog = null })
         is HomeDialog.SignOutFailed -> ConfirmDialog(
             "Esci lo stesso?", d.message + "\n\nSe esci lo stesso, il telefono resta registrato sul server: toglilo poi da un PC.", "Esci lo stesso",

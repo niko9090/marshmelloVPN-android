@@ -29,9 +29,7 @@ import androidx.compose.ui.unit.dp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.IncomingFile
-import io.github.niko9090.marshmellovpn.core.VpnTextMessage
 import io.github.niko9090.marshmellovpn.data.PendingFile
-import io.github.niko9090.marshmellovpn.data.PendingText
 import io.github.niko9090.marshmellovpn.work.TransferProgress
 
 private val Online = Color(52, 168, 83)
@@ -60,32 +58,23 @@ fun PcRow(row: DashboardRow, mine: Boolean, followed: Boolean, onClick: () -> Un
     }
 }
 
-/** Un testo arrivato da un PC, con «Copia negli appunti». */
+/**
+ * Un file che aspetta una risposta. Con «Chiedi prima di salvare» ([asking]) è la domanda «Accetta» o «Rifiuta»;
+ * altrimenti è un file che non sono riuscito a salvare da solo: «Riprova» o «Rifiuta».
+ */
 @Composable
-fun TextCard(t: PendingText, onOpen: () -> Unit, onCopy: () -> Unit, onClose: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-        Column(Modifier.padding(14.dp)) {
-            Text(VpnTextMessage.title(t.from), style = MaterialTheme.typography.titleSmall)
-            Text(t.text, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onClose) { Text("Chiudi") }
-                TextButton(onClick = onCopy) { Text("Copia negli appunti") }
-            }
-        }
-    }
-}
-
-/** Un file che un PC vuole mandare: «Accetta» o «Rifiuta». */
-@Composable
-fun FileCard(f: PendingFile, onAccept: () -> Unit, onReject: () -> Unit, enabled: Boolean) {
+fun FileCard(f: PendingFile, asking: Boolean, onAccept: () -> Unit, onReject: () -> Unit, enabled: Boolean) {
     val file = IncomingFile(f.id, f.from, f.fileName, f.size, null)
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Column(Modifier.padding(14.dp)) {
-            Text(FileModel.promptTitle(file), style = MaterialTheme.typography.titleSmall)
-            Text(FileModel.promptText(file), style = MaterialTheme.typography.bodyMedium)
+            Text(if (asking) FileModel.promptTitle(file) else FileModel.waitingTitle(f.from), style = MaterialTheme.typography.titleSmall)
+            Text(
+                if (asking) FileModel.promptText(file) else "«${f.fileName}» (${FileModel.formatSize(f.size)}): non sono ancora riuscito a salvarlo.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onReject, enabled = enabled) { Text("Rifiuta") }
-                TextButton(onClick = onAccept, enabled = enabled) { Text("Accetta") }
+                TextButton(onClick = onAccept, enabled = enabled) { Text(if (asking) "Accetta" else "Riprova") }
             }
         }
     }

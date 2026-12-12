@@ -1,11 +1,13 @@
 package io.github.niko9090.marshmellovpn.work
 
+import android.os.SystemClock
 import io.github.niko9090.marshmellovpn.core.AccountSession
 import io.github.niko9090.marshmellovpn.core.DashboardModel
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.DashboardStatus
 import io.github.niko9090.marshmellovpn.core.DashboardView
+import io.github.niko9090.marshmellovpn.core.PollSchedule
 import io.github.niko9090.marshmellovpn.core.PresenceWatcher
 import io.github.niko9090.marshmellovpn.core.ServerLan
 import io.github.niko9090.marshmellovpn.core.SignInRequiredException
@@ -31,8 +33,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 
 /**
- * Il giro ogni 30 secondi finché il processo è vivo: elenco dei PC per la plancia, avvisi dei PC seguiti, file e testi in
- * arrivo, e (con la VPN accesa) le domande «info» ai PC per poterli accendere.
+ * Il giro finché il processo è vivo: elenco dei PC per la plancia, avvisi dei PC seguiti, file e testi in arrivo, e (con
+ * la VPN accesa) le domande «info» ai PC per poterli accendere. I tempi li decide [PollSchedule]: con l'app davanti gli
+ * arrivi ogni 5 secondi e l'elenco ogni 30; con l'app dietro gli arrivi ogni 30 secondi e l'elenco ogni 2 minuti.
  */
 class Poller(
     private val store: Store,
@@ -63,16 +66,16 @@ class Poller(
         scope.launch(Dispatchers.IO) {
             while (isActive) {
                 tick()
-                withTimeoutOrNull(DashboardModel.REFRESH_SECONDS * 1_000L) { poke.receive() }
+                withTimeoutOrNull(PollSchedule.waitMs(foreground)) { poke.receive() }
             }
         }
     }
 
-    /** L'app è davanti: elenco dei PC a ogni giro. Dietro (VPN accesa) ogni 2 minuti, i file in arrivo sempre. */
+    /** L'app è davanti: giri più fitti (vedi [PollSchedule]). I file e i testi in arrivo si guardano a ogni giro. */
     @Volatile var foreground = false
 
     @Volatile private var overviewNow = true
-    private var quietTicks = 0
+    private var lastOverviewMs: Long? = null
 
     /** Aggiorna subito (pulsante «Aggiorna», ritorno all'app, dopo un'azione). */
     fun refreshNow() {
@@ -93,12 +96,11 @@ class Poller(
         }
         var learnFrom: List<DashboardRow>? = null
         var suspicious = false
-        val overviewDue = foreground || overviewNow || quietTicks >= BACKGROUND_EVERY - 1
+        val nowMs = SystemClock.elapsedRealtime()
+        val overviewDue = PollSchedule.overviewDue(foreground, overviewNow, lastOverviewMs, nowMs)
         if (overviewDue) {
             overviewNow = false
-            quietTicks = 0
-        } else {
-            quietTicks++
+            lastOverviewMs = nowMs
         }
         if (overviewDue) try {
             _refreshing.value = true
@@ -193,11 +195,6 @@ class Poller(
             val (title, text) = PresenceWatcher.notification(changes)
             notifications.presence(title, text)
         }
-    }
-
-    private companion object {
-        /** Con l'app dietro, l'elenco dei PC un giro su quattro (2 minuti). */
-        const val BACKGROUND_EVERY = 4
     }
 
     fun clear() {

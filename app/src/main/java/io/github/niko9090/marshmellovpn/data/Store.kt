@@ -6,12 +6,13 @@ import android.content.SharedPreferences
 import io.github.niko9090.marshmellovpn.core.AccountVault
 import io.github.niko9090.marshmellovpn.core.FollowList
 import io.github.niko9090.marshmellovpn.core.KnownPeers
+import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.VpnProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
-/** Un testo arrivato da un altro PC, già scaricato, in attesa che l'utente lo legga. */
+/** Un testo arrivato da un altro PC, già scaricato: una riga della chat «Messaggi ricevuti». */
 @Serializable
 data class PendingText(val id: String, val from: String, val text: String, val receivedEpochMs: Long)
 
@@ -150,9 +151,20 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
 
     // ---------- in arrivo ----------
 
+    /** I testi ricevuti: restano nella chat «Messaggi ricevuti» finché non li si toglie (vedi [ReceivedTexts]). */
     fun pendingTexts(): List<PendingText> = readList(K_TEXTS, PendingText.serializer())
 
-    fun savePendingTexts(list: List<PendingText>) = writeList(K_TEXTS, PendingText.serializer(), list.takeLast(20))
+    fun savePendingTexts(list: List<PendingText>) = writeList(K_TEXTS, PendingText.serializer(), list.takeLast(ReceivedTexts.MAX))
+
+    /** Fino a quando i testi ricevuti sono già stati visti: l'ultima volta che la chat è stata aperta. */
+    var textsSeenUpToMs: Long
+        get() = prefs.getLong(K_TEXTS_SEEN, 0)
+        set(value) = prefs.edit().putLong(K_TEXTS_SEEN, value).apply()
+
+    /** «Chiedi prima di salvare i file in arrivo»: spento di base, i file si salvano da soli in Download/marshmelloVPN. */
+    var askBeforeSaving: Boolean
+        get() = prefs.getBoolean(K_ASK_FILES, false)
+        set(value) = prefs.edit().putBoolean(K_ASK_FILES, value).apply()
 
     fun pendingFiles(): List<PendingFile> = readList(K_FILES, PendingFile.serializer())
 
@@ -207,7 +219,9 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_FOLLOW = "pc.avvisi"
         const val K_KNOWN = "pc.conosciuti"
         const val K_TEXTS = "arrivo.testi"
+        const val K_TEXTS_SEEN = "arrivo.testiVistiFinoA"
         const val K_FILES = "arrivo.file"
+        const val K_ASK_FILES = "arrivo.chiediPrima"
         const val K_UPDATING_TO = "aggiornamento.versione"
         const val K_UPDATE_NOTES = "aggiornamento.note"
         const val K_UPDATE_CHECK = "aggiornamento.controllo"

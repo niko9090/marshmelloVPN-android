@@ -1,6 +1,7 @@
 package io.github.niko9090.marshmellovpn.work
 
 import android.Manifest
+import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -88,8 +89,42 @@ class Notifications(private val context: Context, private val token: () -> Strin
         )
     }
 
+    /** Un file arrivato e già salvato da solo: toccando la notifica si apre «Download». */
+    fun fileReceived(f: PendingFile, where: String) {
+        val nid = fileId(f.id)
+        val text = FileModel.savedText(where)
+        val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        post(
+            nid,
+            base(CH_INCOMING)
+                .setContentTitle(FileModel.receivedTitle(f.from))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(PendingIntent.getActivity(context, nid, downloads, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)),
+        )
+    }
+
+    /** Il salvataggio automatico non è riuscito nemmeno riprovando: il file aspetta, con «Riprova» e «Rifiuta». */
+    fun fileWaiting(f: PendingFile, why: String) {
+        val nid = fileId(f.id)
+        val text = FileModel.waitingText(f.fileName, why)
+        post(
+            nid,
+            base(CH_INCOMING)
+                .setContentTitle(FileModel.waitingTitle(f.from))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(activity(ACTION_SHOW_FILE, f.id, nid))
+                .addAction(0, "Riprova", activity(ACTION_ACCEPT_FILE, f.id, nid + 1))
+                .addAction(0, "Rifiuta", broadcast(ACTION_REJECT_FILE, f.id, nid + 2)),
+        )
+    }
+
     fun cancelFile(id: String) = manager.cancel(fileId(id))
 
+    /** Un testo arrivato: toccando la notifica si apre la chat «Messaggi ricevuti»; «Copia» lo copia e lo lascia lì. */
     fun incomingText(t: PendingText) {
         val nid = textId(t.id)
         post(

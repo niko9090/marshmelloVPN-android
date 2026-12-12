@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.niko9090.marshmellovpn.MarshmelloApp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.ExitState
+import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.ImportSummary
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.SyncErrorText
@@ -60,7 +61,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val dashboard = graph.poller.view
     val refreshing = graph.poller.refreshing
     val texts = graph.transfers.texts
+    val textsSeenUpTo = graph.transfers.textsSeenUpTo
     val files = graph.transfers.files
+    val receiving = graph.transfers.receiving
     val update = graph.updates.ui
     val signInNeeded = graph.signInNeeded
     val phoneRemoved = graph.poller.phoneRemoved
@@ -105,8 +108,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Contenuto condiviso da un'altra app, in attesa che l'utente scelga il PC. */
     var share by mutableStateOf<SharePayload?>(null)
 
-    /** Testo da aprire (dalla notifica «Testo da …»). */
-    var openTextId by mutableStateOf<String?>(null)
+    /** Va aperta la chat «Messaggi ricevuti» (dalla notifica «Testo da …»). */
+    var openMessages by mutableStateOf(false)
+
+    /** «Chiedi prima di salvare i file in arrivo» (spento di base: i file si salvano da soli). */
+    var askBeforeSaving by mutableStateOf(store.askBeforeSaving)
+        private set
 
     val username: String get() = store.username
     val serverUrl: String get() = store.serverUrl
@@ -117,6 +124,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch { graph.tunnel.notices.collect { say(it) } }
+        // «File ricevuto da …»: i file in arrivo si salvano da soli.
+        viewModelScope.launch { graph.transfers.notices.collect { say(it) } }
         viewModelScope.launch {
             graph.poller.notices.collect {
                 accountVersion++
@@ -444,7 +453,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reject(id: String) = work(null) { say(io { graph.transfers.reject(id) }) }
 
-    fun dismissText(id: String) = graph.transfers.dismissText(id)
+    /** La chat dei messaggi è aperta: niente più notifiche né «nuovi». */
+    fun textsSeen() = graph.transfers.seenAllTexts()
+
+    fun removeText(id: String) = graph.transfers.removeText(id)
+
+    fun clearTexts() = graph.transfers.clearTexts()
+
+    fun changeAskBeforeSaving(value: Boolean) {
+        store.askBeforeSaving = value
+        askBeforeSaving = value
+        say(if (value) FileModel.ASK_ON_TEXT else FileModel.ASK_OFF_TEXT)
+        graph.poller.refreshNow()
+    }
 
     // ---------- aggiornamenti ----------
 

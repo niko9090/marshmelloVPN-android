@@ -113,11 +113,25 @@ object FileModel {
 
     fun promptText(f: IncomingFile): String = "${f.from} vuole inviarti il file «${f.fileName}» (${formatSize(f.size)})."
 
-    fun sentText(to: String, fileName: String): String = "«$fileName» inviato a $to. Il PC deve accettarlo."
+    fun sentText(to: String, fileName: String): String = "«$fileName» inviato a $to."
 
-    fun sentManyText(to: String, count: Int): String = "$count file inviati a $to: il PC deve accettarli."
+    fun sentManyText(to: String, count: Int): String = "$count file inviati a $to."
 
     fun savedText(where: String): String = "File salvato in $where"
+
+    /** Un file arrivato e salvato da solo, senza «Accetta». */
+    fun receivedTitle(from: String): String = "File ricevuto da $from"
+
+    fun receivedText(from: String, where: String): String = "File ricevuto da $from: salvato in $where"
+
+    /** Il salvataggio automatico non è riuscito: il file resta sul server e in elenco, con «Riprova» e «Rifiuta». */
+    fun waitingTitle(from: String): String = "File da $from non ancora salvato"
+
+    fun waitingText(fileName: String, why: String): String = "«$fileName»: $why"
+
+    const val ASK_MENU = "Chiedi prima di salvare i file in arrivo"
+    const val ASK_ON_TEXT = "Da adesso chiedo prima di salvare i file in arrivo."
+    const val ASK_OFF_TEXT = "I file in arrivo si salvano da soli in Download/marshmelloVPN."
 
     fun sendError(e: Throwable): String = when {
         e is CleartextBlockedException -> "File non inviato. " + CleartextPolicy.BLOCKED_TEXT

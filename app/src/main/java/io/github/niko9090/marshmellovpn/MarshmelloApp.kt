@@ -50,7 +50,7 @@ class AppGraph(app: Application) {
     )
     val accounts = Accounts(store, session)
     val waker = Waker(store, networks, tunnel)
-    val transfers = Transfers(app, store, session, notifications)
+    val transfers = Transfers(app, store, session, notifications) { work -> scope.launch(Dispatchers.IO) { work() } }
     val poller = Poller(store, session, tunnel, transfers, waker, notifications)
     val updates = UpdateManager(app, store, notifications)
 

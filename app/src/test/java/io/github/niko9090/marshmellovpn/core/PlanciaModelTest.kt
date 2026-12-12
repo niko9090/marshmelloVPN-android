@@ -163,7 +163,7 @@ class PlanciaModelTest {
         val f = IncomingFile("id", "Fisso", "foto.jpg", 2048, null)
         assertEquals("File da Fisso", FileModel.promptTitle(f))
         assertEquals("Fisso vuole inviarti il file «foto.jpg» (2 KB).", FileModel.promptText(f))
-        assertEquals("«foto.jpg» inviato a Fisso. Il PC deve accettarlo.", FileModel.sentText("Fisso", "foto.jpg"))
+        assertEquals("«foto.jpg» inviato a Fisso.", FileModel.sentText("Fisso", "foto.jpg"))
         assertEquals("a_b_c.txt", FileModel.safeLocalName("a/b\\c.txt"))
         assertEquals("file", FileModel.safeLocalName("..."))
         assertEquals("Il file non è più disponibile sul server.", FileModel.receiveError(SyncServerException(404, "not_found", "x")))

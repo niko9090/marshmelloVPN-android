@@ -1,5 +1,21 @@
 # Novità di marshmelloVPN per Android
 
+## 1.2.0
+
+**I testi ricevuti in una chat, i file senza «Accetta»**
+- I testi che ti mandano i PC adesso stanno in una chat, «Messaggi ricevuti»: uno sotto l'altro, con chi l'ha mandato e
+  l'ora, come su Windows. Con l'app aperta la chat compare da sola appena arriva un testo; se stai scrivendo non ti
+  interrompe e te lo dice una riga in basso. La ritrovi quando vuoi dal menu in alto a destra.
+- I messaggi restano: copiarne uno non lo fa più sparire. Ognuno ha «Copia» (tutto il testo) e «Togli»; tenendo premuto
+  sul testo ne scegli solo una parte. In fondo ci sono «Copia l'ultimo» e «Svuota». Si tengono gli ultimi 50, per 30
+  giorni, solo su questo telefono.
+- Con l'app aperta i testi e i file in arrivo si controllano ogni 5 secondi invece di 30: compaiono quasi subito. Con
+  l'app chiusa resta ogni 30 secondi, per non consumare batteria, e arriva la notifica (toccandola si apre la chat).
+- I file in arrivo si salvano da soli in Download/marshmelloVPN, senza «Accetta»: una notifica dice che è arrivato e
+  toccandola si apre «Download». Se un salvataggio non riesce il telefono riprova da solo; dopo tre tentativi il file
+  resta in plancia con «Riprova» e «Rifiuta». Chi preferisce decidere ogni volta accende nel menu «Chiedi prima di
+  salvare i file in arrivo».
+
 ## 1.1.2
 
 **Android Auto insieme alla VPN**
