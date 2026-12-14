@@ -11,11 +11,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** I pulsanti delle notifiche che non aprono l'app: «Rifiuta» un file, «Copia» un testo. Non esportato. */
+/**
+ * I pulsanti delle notifiche che non aprono l'app: «Rifiuta» un file, «Copia» un testo, «Pausa» e «Riprendi» dei
+ * trasferimenti. Non esportato.
+ */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val id = intent.getStringExtra(Notifications.EXTRA_ID) ?: return
         val graph = (context.applicationContext as MarshmelloApp).graph
+        when (intent.action) {
+            Notifications.ACTION_PAUSE_TRANSFERS -> {
+                graph.transfers.pauseAll()
+                return
+            }
+            Notifications.ACTION_RESUME_TRANSFERS -> {
+                graph.transfers.resumeAll()
+                return
+            }
+        }
+        val id = intent.getStringExtra(Notifications.EXTRA_ID) ?: return
         when (intent.action) {
             Notifications.ACTION_COPY_TEXT -> {
                 val text = graph.transfers.findText(id) ?: return

@@ -2,6 +2,7 @@ package io.github.niko9090.marshmellovpn.work
 
 import android.Manifest
 import android.app.DownloadManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,6 +16,8 @@ import io.github.niko9090.marshmellovpn.MainActivity
 import io.github.niko9090.marshmellovpn.R
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.IncomingFile
+import io.github.niko9090.marshmellovpn.core.TransferText
+import io.github.niko9090.marshmellovpn.core.TransferView
 import io.github.niko9090.marshmellovpn.core.VpnTextMessage
 import io.github.niko9090.marshmellovpn.data.PendingFile
 import io.github.niko9090.marshmellovpn.data.PendingText
@@ -38,6 +41,9 @@ class Notifications(private val context: Context, private val token: () -> Strin
                 },
                 NotificationChannel(CH_UPDATES, "Aggiornamenti", NotificationManager.IMPORTANCE_LOW).apply {
                     description = "Quando è pronta una nuova versione di marshmelloVPN."
+                },
+                NotificationChannel(CH_TRANSFERS, "Trasferimenti di file", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "L'avanzamento dei file che stai inviando o ricevendo, con Pausa e Riprendi."
                 },
             ),
         )
@@ -124,6 +130,46 @@ class Notifications(private val context: Context, private val token: () -> Strin
 
     fun cancelFile(id: String) = manager.cancel(fileId(id))
 
+    /**
+     * La notifica dei trasferimenti di file: il trasferimento (o quanti sono), la barra, la velocità e il tempo che
+     * manca, con «Pausa» se qualcosa viaggia e «Riprendi» se qualcosa è fermo. [ongoing]: quella del servizio in primo
+     * piano, che non si toglie col dito.
+     */
+    fun transfersNotification(list: List<TransferView>, ongoing: Boolean): Notification {
+        val active = list.filter { !it.paused }
+        val shown = active.firstOrNull() ?: list.firstOrNull()
+        val text = shown?.let { (if (list.size > 1) TransferText.title(it) + ": " else "") + TransferText.line(it) } ?: ""
+        val builder = base(CH_TRANSFERS)
+            .setContentTitle(if (list.isEmpty()) TransferText.TITLE else TransferText.notificationTitle(list))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(false)
+            .setContentIntent(activity(Intent.ACTION_MAIN, null, ID_TRANSFERS))
+        val counted = active.ifEmpty { list }
+        val size = counted.sumOf { it.size.coerceAtLeast(0) }
+        val done = counted.sumOf { it.done }
+        if (active.isNotEmpty()) {
+            val unknown = counted.any { it.size < 0 }
+            builder.setProgress(100, if (size > 0) ((done * 100) / size).toInt().coerceIn(0, 100) else 0, unknown || size <= 0)
+        }
+        if (active.any { it.canPause }) builder.addAction(0, TransferText.PAUSE, broadcast(ACTION_PAUSE_TRANSFERS, "", ID_TRANSFERS + 1))
+        if (list.any { it.paused }) builder.addAction(0, TransferText.RESUME, broadcast(ACTION_RESUME_TRANSFERS, "", ID_TRANSFERS + 2))
+        return builder.build()
+    }
+
+    fun postTransfers(list: List<TransferView>, ongoing: Boolean) {
+        if (!allowed()) return
+        try {
+            manager.notify(ID_TRANSFERS, transfersNotification(list, ongoing))
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun cancelTransfers() = manager.cancel(ID_TRANSFERS)
+
     /** Un testo arrivato: toccando la notifica si apre la chat «Messaggi ricevuti»; «Copia» lo copia e lo lascia lì. */
     fun incomingText(t: PendingText) {
         val nid = textId(t.id)
@@ -207,6 +253,7 @@ class Notifications(private val context: Context, private val token: () -> Strin
         const val CH_PRESENCE = "pc"
         const val CH_VPN = "vpn"
         const val CH_UPDATES = "aggiornamenti"
+        const val CH_TRANSFERS = "trasferimenti"
 
         const val EXTRA_ID = "io.github.niko9090.marshmellovpn.ID"
         const val ACTION_SHOW_FILE = "io.github.niko9090.marshmellovpn.MOSTRA_FILE"
@@ -215,6 +262,8 @@ class Notifications(private val context: Context, private val token: () -> Strin
         const val ACTION_SHOW_TEXT = "io.github.niko9090.marshmellovpn.MOSTRA_TESTO"
         const val ACTION_COPY_TEXT = "io.github.niko9090.marshmellovpn.COPIA_TESTO"
         const val ACTION_INSTALL_UPDATE = "io.github.niko9090.marshmellovpn.INSTALLA_AGGIORNAMENTO"
+        const val ACTION_PAUSE_TRANSFERS = "io.github.niko9090.marshmellovpn.PAUSA_TRASFERIMENTI"
+        const val ACTION_RESUME_TRANSFERS = "io.github.niko9090.marshmellovpn.RIPRENDI_TRASFERIMENTI"
         const val EXTRA_TOKEN = "io.github.niko9090.marshmellovpn.GETTONE"
 
         private const val ID_PRESENCE = 3
@@ -222,5 +271,6 @@ class Notifications(private val context: Context, private val token: () -> Strin
         private const val ID_SIGN_IN = 6
         private const val ID_UPDATE = 7
         private const val ID_EXIT = 8
+        const val ID_TRANSFERS = 9
     }
 }

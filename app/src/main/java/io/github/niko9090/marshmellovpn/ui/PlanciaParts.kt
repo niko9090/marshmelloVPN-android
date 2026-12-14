@@ -33,8 +33,10 @@ import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.IncomingFile
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.RemoteUpdateEntry
+import io.github.niko9090.marshmellovpn.core.TransferPhase
+import io.github.niko9090.marshmellovpn.core.TransferText
+import io.github.niko9090.marshmellovpn.core.TransferView
 import io.github.niko9090.marshmellovpn.data.PendingFile
-import io.github.niko9090.marshmellovpn.work.TransferProgress
 
 private val Online = Color(52, 168, 83)
 private val Offline = Color(170, 170, 170)
@@ -114,15 +116,34 @@ fun FileCard(f: PendingFile, asking: Boolean, onAccept: () -> Unit, onReject: ()
     }
 }
 
-/** Avanzamento di un invio o di una ricezione. */
+/**
+ * Un trasferimento dell'elenco «Trasferimenti»: nome, a chi o da chi, barra, velocità e tempo che manca, con Pausa (o
+ * Riprendi) e Annulla.
+ */
 @Composable
-fun TransferCard(p: TransferProgress) {
+fun TransferRow(t: TransferView, onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val pct = if (p.total > 0) " ${(p.fraction * 100).toInt()}%" else ""
-            Text(p.title + pct, style = MaterialTheme.typography.bodyMedium)
-            if (p.total > 0) LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth())
-            else LinearProgressIndicator(Modifier.fillMaxWidth())
+        Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(TransferText.title(t), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
+            Box(Modifier.padding(end = 8.dp)) {
+                when {
+                    t.phase == TransferPhase.Paused || t.phase == TransferPhase.Queued ->
+                        LinearProgressIndicator(progress = { t.fraction }, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.outline)
+                    t.size > 0 && t.phase != TransferPhase.Checking -> LinearProgressIndicator(progress = { t.fraction }, modifier = Modifier.fillMaxWidth())
+                    else -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+            Text(
+                TransferText.line(t), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 8.dp),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (t.canPause) {
+                    if (t.paused) TextButton(onClick = onResume) { Text(TransferText.RESUME) }
+                    else TextButton(onClick = onPause) { Text(TransferText.PAUSE) }
+                }
+                TextButton(onClick = onCancel) { Text(TransferText.CANCEL) }
+            }
         }
     }
 }

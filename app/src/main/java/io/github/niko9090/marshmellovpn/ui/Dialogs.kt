@@ -1,7 +1,10 @@
 package io.github.niko9090.marshmellovpn.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -12,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -26,7 +30,37 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
+import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.VpnTextMessage
+
+/** «Pezzi insieme per i file»: da 1 a 8 (di base 4). Più pezzi vanno più veloci su una rete buona. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ParallelPartsDialog(current: Int, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(FileParts.PARALLEL_MENU) },
+        text = {
+            Column {
+                Text(
+                    "Quanti pezzi di un file viaggiano insieme quando invii o ricevi. Di più va più veloce su una rete " +
+                        "buona; con una rete debole ne bastano pochi. Di base: ${FileParts.DEFAULT_PARALLEL}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (n in FileParts.MIN_PARALLEL..FileParts.MAX_PARALLEL) {
+                        FilterChip(
+                            selected = n == current,
+                            onClick = { onDismiss(); onPick(n) },
+                            label = { Text(n.toString()) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Chiudi") } },
+    )
+}
 
 /** Domanda con «Sì»/«Annulla». */
 @Composable

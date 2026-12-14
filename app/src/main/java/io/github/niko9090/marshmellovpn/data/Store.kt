@@ -4,9 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.niko9090.marshmellovpn.core.AccountVault
+import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.FollowList
 import io.github.niko9090.marshmellovpn.core.KnownPeers
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
+import io.github.niko9090.marshmellovpn.core.TransferRecord
 import io.github.niko9090.marshmellovpn.core.VpnProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -168,6 +170,16 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
 
     fun pendingFiles(): List<PendingFile> = readList(K_FILES, PendingFile.serializer())
 
+    /** I trasferimenti a pezzi non finiti (invio e ricezione): ripartono dopo un riavvio. */
+    fun transferRecords(): List<TransferRecord> = readList(K_TRANSFERS, TransferRecord.serializer())
+
+    fun saveTransferRecords(list: List<TransferRecord>) = writeList(K_TRANSFERS, TransferRecord.serializer(), list)
+
+    /** Quanti pezzi di un file viaggiano insieme (da 1 a 8, di base 4). */
+    var parallelParts: Int
+        get() = FileParts.parallel(prefs.getInt(K_PARALLEL, FileParts.DEFAULT_PARALLEL))
+        set(value) = prefs.edit().putInt(K_PARALLEL, FileParts.parallel(value)).apply()
+
     fun savePendingFiles(list: List<PendingFile>) = writeList(K_FILES, PendingFile.serializer(), list.takeLast(50))
 
     private fun <T> readList(key: String, serializer: kotlinx.serialization.KSerializer<T>): List<T> =
@@ -235,6 +247,8 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_TEXTS_SEEN = "arrivo.testiVistiFinoA"
         const val K_FILES = "arrivo.file"
         const val K_ASK_FILES = "arrivo.chiediPrima"
+        const val K_TRANSFERS = "file.trasferimenti"
+        const val K_PARALLEL = "file.pezziInsieme"
         const val K_UPDATING_TO = "aggiornamento.versione"
         const val K_UPDATE_NOTES = "aggiornamento.note"
         const val K_UPDATE_CHECK = "aggiornamento.controllo"

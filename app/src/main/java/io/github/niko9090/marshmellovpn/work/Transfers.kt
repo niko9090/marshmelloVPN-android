@@ -1,55 +1,74 @@
 package io.github.niko9090.marshmellovpn.work
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import io.github.niko9090.marshmellovpn.core.AccountSession
 import io.github.niko9090.marshmellovpn.core.AutoReceive
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.IncomingFile
+import io.github.niko9090.marshmellovpn.core.OpenedTarget
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.RemoteUpdateEntry
 import io.github.niko9090.marshmellovpn.core.RemoteUpdateStatus
+import io.github.niko9090.marshmellovpn.core.TransferEngine
+import io.github.niko9090.marshmellovpn.core.TransferEvent
+import io.github.niko9090.marshmellovpn.core.TransferPlatform
+import io.github.niko9090.marshmellovpn.core.TransferRecord
+import io.github.niko9090.marshmellovpn.core.TransferView
 import io.github.niko9090.marshmellovpn.core.UpdatePhase
-import io.github.niko9090.marshmellovpn.core.StreamBody
+import io.github.niko9090.marshmellovpn.core.UploadSource
 import io.github.niko9090.marshmellovpn.core.SyncServerException
-import io.github.niko9090.marshmellovpn.core.SyncUnreachableException
 import io.github.niko9090.marshmellovpn.core.VpnTextMessage
 import io.github.niko9090.marshmellovpn.data.PendingFile
 import io.github.niko9090.marshmellovpn.data.PendingText
 import io.github.niko9090.marshmellovpn.data.Store
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.io.File
-import java.io.IOException
+import kotlinx.coroutines.launch
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-
-/** Avanzamento di un trasferimento: quale file (1 di N), byte fatti e totali. */
-data class TransferProgress(val title: String, val done: Long, val total: Long) {
-    val fraction: Float get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
-}
 
 /**
  * File e testi fra il telefono e i PC, passando dal server: in arrivo (li controlla il [Poller]: ogni 5 secondi con
  * l'app davanti, ogni 30 dietro) e in partenza. I testi arrivano da soli e restano nella chat «Messaggi ricevuti»
  * (come su Windows); anche i file si salvano da soli in Download/marshmelloVPN, senza «Accetta», a meno che l'utente
- * non abbia scelto «Chiedi prima di salvare i file in arrivo». Bloccante.
+ * non abbia scelto «Chiedi prima di salvare i file in arrivo». I file viaggiano a pezzi, con pausa e ripresa, nel
+ * [TransferEngine]; finché qualcosa viaggia il [TransferService] tiene viva l'app. Le funzioni che chiamano il server
+ * sono bloccanti.
  */
 class Transfers(
     private val context: Context,
     private val store: Store,
     private val session: AccountSession,
     private val notifications: Notifications,
-    /** Dove girano i salvataggi automatici: fuori dal giro del [Poller], che non deve aspettare un file grande. */
-    private val background: (() -> Unit) -> Unit = { it() },
+    /** Dove girano i trasferimenti (quello dell'app, che vive quanto il processo). */
+    private val scope: CoroutineScope,
 ) {
+    private val platform = object : TransferPlatform {
+        override fun me(): String? = this@Transfers.me()
+        override fun parallel(): Int = store.parallelParts
+        override fun load(): List<TransferRecord> = store.transferRecords()
+        override fun save(records: List<TransferRecord>) = store.saveTransferRecords(records)
+        override fun openSource(record: TransferRecord): UploadSource = Downloads.openSource(context, Uri.parse(record.source))
+        override fun openTarget(record: TransferRecord): OpenedTarget = Downloads.openTarget(context, record)
+        override fun discardTarget(record: TransferRecord) = Downloads.discardTarget(context, record)
+    }
+
+    /** Il motore dei file a pezzi (invio e ricezione). */
+    private val engine = TransferEngine(session, platform, scope, onEvent = { onEvent(it) })
+
+    /** L'elenco «Trasferimenti». */
+    val views: StateFlow<List<TransferView>> = engine.views
+
     private val _texts = MutableStateFlow(tidy(store.pendingTexts()))
     val texts: StateFlow<List<PendingText>> = _texts.asStateFlow()
 
@@ -65,10 +84,6 @@ class Transfers(
     private val _files = MutableStateFlow(store.pendingFiles())
     val files: StateFlow<List<PendingFile>> = _files.asStateFlow()
 
-    /** Il file che si sta salvando da solo (null: nessuno). */
-    private val _receiving = MutableStateFlow<TransferProgress?>(null)
-    val receiving: StateFlow<TransferProgress?> = _receiving.asStateFlow()
-
     /** Frasi da mostrare una volta nell'app, se è aperta («File ricevuto da …»). */
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val notices: SharedFlow<String> = _notices.asSharedFlow()
@@ -77,7 +92,6 @@ class Transfers(
 
     /** I salvataggi automatici andati male, per file: quante volte e quando (vedi [AutoReceive]). */
     private val attempts = ConcurrentHashMap<String, AutoReceive.Attempt>()
-    private val savingAlone = AtomicBoolean(false)
 
     private val _remoteUpdates = MutableStateFlow<Map<String, RemoteUpdateEntry>>(emptyMap())
 
@@ -188,92 +202,150 @@ class Transfers(
             updateFiles { onServer }
             return
         }
-        // Senza «Accetta»: in elenco restano solo i file che non sono riuscito a salvare da solo.
-        updateFiles { onServer.filter { attempts.containsKey(it.id) } }
+        // Senza «Accetta»: in elenco restano solo i file che non sono riuscito a salvare da solo. Gli altri si
+        // ricevono a pezzi nel motore (che riprova da solo finché la rete e il server non tornano).
+        updateFiles { onServer.filter { attempts.containsKey(it.id) && !engine.receiving(it.id) } }
         val now = SystemClock.elapsedRealtime()
-        val todo = onServer.filter { it.id !in busy && AutoReceive.shouldTry(attempts[it.id], now) }
-        if (todo.isEmpty() || !savingAlone.compareAndSet(false, true)) return
-        background {
-            try {
-                for (f in todo) saveAlone(me, f)
-            } finally {
-                savingAlone.set(false)
-            }
+        for (f in onServer) {
+            if (f.id in busy || engine.receiving(f.id) || !AutoReceive.shouldTry(attempts[f.id], now)) continue
+            engine.receive(IncomingFile(f.id, f.from, f.fileName, f.size, null))
         }
     }
 
-    /** Salva un file in arrivo senza chiedere. Se non riesce resta sul server: si riprova, poi lo si lascia all'utente. */
-    private fun saveAlone(me: String, f: PendingFile) {
-        if (!busy.add(f.id)) return
-        val title = "Ricevo «${f.fileName}» da ${f.from}"
-        try {
-            _receiving.value = TransferProgress(title, 0, f.size)
-            val where = download(me, f) { done ->
-                val next = TransferProgress(title, done, f.size)
-                val old = _receiving.value
-                if (old == null || (next.fraction * 100).toInt() != (old.fraction * 100).toInt()) _receiving.value = next
+    /** All'avvio dell'app: riprendono i trasferimenti lasciati a metà e si segue la notifica. */
+    fun start() {
+        engine.restore()
+        scope.launch { followNotification() }
+    }
+
+    /**
+     * La notifica e il servizio in primo piano seguono l'elenco: acceso finché qualcosa viaggia, poi una notifica
+     * normale con «Riprendi» se resta qualcosa in pausa, o niente. Al massimo un aggiornamento al secondo.
+     */
+    private suspend fun followNotification() {
+        var lastStartFail = 0L
+        engine.views.collect { list ->
+            val active = list.any { !it.paused }
+            when {
+                active -> {
+                    val now = SystemClock.elapsedRealtime()
+                    if (!TransferService.running && (lastStartFail == 0L || now - lastStartFail > 30_000)) {
+                        lastStartFail = if (TransferService.start(context)) 0L else now
+                    }
+                    notifications.postTransfers(list, ongoing = true)
+                }
+                list.isNotEmpty() -> {
+                    if (TransferService.running) {
+                        TransferService.stop(context)
+                        delay(300)
+                    }
+                    notifications.postTransfers(list, ongoing = false)
+                }
+                else -> {
+                    if (TransferService.running) {
+                        TransferService.stop(context)
+                        delay(300)
+                    }
+                    notifications.cancelTransfers()
+                }
             }
-            attempts.remove(f.id)
-            updateFiles { list -> list.filter { it.id != f.id } }
-            notifications.fileReceived(f, where)
-            _notices.tryEmit(FileModel.receivedText(f.from, where))
-        } catch (e: Exception) {
-            if (e is SyncServerException && e.status == 404) {
-                // Non c'è più sul server (scaduto, o già ritirato): niente da salvare.
+            delay(1000)
+        }
+    }
+
+    /** Com'è finito un trasferimento: messaggi, notifiche ed elenco dei file in arrivo. */
+    private fun onEvent(e: TransferEvent) {
+        when (e) {
+            is TransferEvent.Sent -> {
+                release(e.record)
+                _notices.tryEmit(FileModel.sentText(e.record.peer, e.record.name))
+            }
+            is TransferEvent.Received -> {
+                val f = pending(e.record)
                 attempts.remove(f.id)
                 updateFiles { list -> list.filter { it.id != f.id } }
-                notifications.cancelFile(f.id)
-            } else {
-                val attempt = AutoReceive.failed(attempts[f.id], SystemClock.elapsedRealtime())
+                notifications.fileReceived(f, e.where)
+                _notices.tryEmit(FileModel.receivedText(f.from, e.where))
+            }
+            is TransferEvent.Gone -> {
+                // Non c'è più sul server (scaduto, o già ritirato): niente da salvare.
+                val id = e.record.serverId
+                attempts.remove(id)
+                updateFiles { list -> list.filter { it.id != id } }
+                notifications.cancelFile(id)
+            }
+            is TransferEvent.Failed -> {
+                if (e.record.outgoing) {
+                    release(e.record)
+                    _notices.tryEmit(e.message)
+                    return
+                }
+                // Il file resta sul server: si riprova più tardi da soli, poi lo si lascia all'utente («Riprova»).
+                val f = pending(e.record)
+                val now = SystemClock.elapsedRealtime()
+                val attempt = if (e.final) AutoReceive.Attempt(AutoReceive.MAX_ATTEMPTS, now) else AutoReceive.failed(attempts[f.id], now)
                 attempts[f.id] = attempt
                 updateFiles { list -> if (list.any { it.id == f.id }) list else list + f }
-                if (AutoReceive.gaveUp(attempt)) notifications.fileWaiting(f, FileModel.receiveError(e))
+                if (AutoReceive.gaveUp(attempt)) notifications.fileWaiting(f, e.message)
+                _notices.tryEmit(e.message)
             }
-        } finally {
-            busy.remove(f.id)
-            _receiving.value = null
+            is TransferEvent.Cancelled -> {
+                if (e.record.outgoing) {
+                    release(e.record)
+                    _notices.tryEmit("Invio di «${e.record.name}» annullato.")
+                    return
+                }
+                // Il file resta sul server, in elenco con «Riprova» e «Rifiuta»: niente nuovi tentativi da soli.
+                val f = pending(e.record)
+                attempts[f.id] = AutoReceive.Attempt(AutoReceive.MAX_ATTEMPTS, SystemClock.elapsedRealtime())
+                updateFiles { list -> if (list.any { it.id == f.id }) list else list + f }
+                _notices.tryEmit("Ricezione di «${f.fileName}» annullata: il file resta sul server.")
+            }
+            is TransferEvent.Note -> _notices.tryEmit(e.message)
         }
     }
 
-    /** Scarica [f] in Download/marshmelloVPN e dice dove è finito. */
-    private fun download(me: String, f: PendingFile, progress: (Long) -> Unit): String {
-        var where = ""
-        session.call { c, t ->
-            c.accept(t, me, IncomingFile(f.id, f.from, f.fileName, f.size, null)) { input ->
-                val (path, written) = Downloads.save(context, f.fileName, input, progress)
-                where = path
-                written
-            }
-        }
-        return where
+    private fun pending(r: TransferRecord) = PendingFile(r.serverId, r.peer, r.name, r.size)
+
+    /** Il permesso di leggere il file inviato non serve più. */
+    private fun release(r: TransferRecord) {
+        if (r.source.isEmpty()) return
+        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(r.source), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
+
+    fun pause(key: String) = engine.pause(key)
+
+    fun resume(key: String) = engine.resume(key)
+
+    fun cancel(key: String) = engine.cancel(key)
+
+    fun pauseAll() = engine.pauseAll()
+
+    fun resumeAll() = engine.resumeAll()
+
+    /** Android chiude il lavoro di fondo: tutto si ferma e riparte alla prossima apertura dell'app. */
+    fun holdAll(why: String) = engine.holdAll(why)
 
     fun findFile(id: String): PendingFile? = _files.value.firstOrNull { it.id == id }
 
     fun findText(id: String): PendingText? = _texts.value.firstOrNull { it.id == id }
 
-    /** Accetta un file (o riprova a salvarlo): finisce in Download/marshmelloVPN. Restituisce il messaggio per l'utente. */
-    fun accept(id: String, progress: (TransferProgress) -> Unit): String {
-        val me = me() ?: return "Serve l'accesso all'account per ricevere file."
+    /**
+     * Accetta un file (o riprova a salvarlo): parte la ricezione a pezzi, che finisce in Download/marshmelloVPN e si
+     * vede in «Trasferimenti». Restituisce il messaggio per l'utente.
+     */
+    fun accept(id: String): String {
+        me() ?: return "Serve l'accesso all'account per ricevere file."
         val f = findFile(id) ?: return "Il file non è più disponibile sul server."
-        if (!busy.add(id)) return "Sto già scaricando «${f.fileName}»."
         notifications.cancelFile(id)
-        return try {
-            val title = "Ricevo «${f.fileName}»"
-            val where = download(me, f) { progress(TransferProgress(title, it, f.size)) }
-            attempts.remove(id)
-            updateFiles { list -> list.filter { it.id != id } }
-            FileModel.savedText(where)
-        } catch (e: Exception) {
-            if (e is SyncServerException && e.status == 404) updateFiles { list -> list.filter { it.id != id } }
-            FileModel.receiveError(e)
-        } finally {
-            busy.remove(id)
-        }
+        attempts.remove(id)
+        if (!engine.receive(IncomingFile(f.id, f.from, f.fileName, f.size, null))) return "Sto già ricevendo «${f.fileName}»."
+        return "Ricevo «${f.fileName}»: lo vedi in «Trasferimenti»."
     }
 
     fun reject(id: String): String {
         val me = me() ?: return "Serve l'accesso all'account."
+        if (engine.receiving(id)) return "Sto ricevendo questo file: per fermarlo usa «Annulla» in «Trasferimenti»."
         val f = findFile(id)
         notifications.cancelFile(id)
         return try {
@@ -316,50 +388,21 @@ class Transfers(
         updateTexts { emptyList() }
     }
 
-    /** Invia i file scelti (o condivisi da un'altra app) al PC [to]. Restituisce il messaggio per l'utente. */
-    fun sendFiles(to: String, uris: List<Uri>, progress: (TransferProgress) -> Unit): String {
-        val me = me() ?: return "Serve l'accesso all'account per inviare file."
-        var sent = 0
-        var lastName = ""
-        for ((index, uri) in uris.withIndex()) {
+    /**
+     * Invia i file scelti (o condivisi da un'altra app) al PC [to]: ognuno diventa un trasferimento a pezzi, senza
+     * limite di grandezza, visibile in «Trasferimenti». Restituisce il messaggio per l'utente. Bloccante (legge nomi e
+     * grandezze dal fornitore dei file).
+     */
+    fun sendFiles(to: String, uris: List<Uri>): String {
+        me() ?: return "Serve l'accesso all'account per inviare file."
+        val names = uris.map { uri ->
+            // Con il permesso tenuto, l'invio riprende anche dopo un riavvio (se il fornitore lo concede).
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val name = FileModel.safeLocalName(Downloads.displayName(context, uri))
-            val title = if (uris.size > 1) "Invio «$name» (${index + 1} di ${uris.size})" else "Invio «$name»"
-            var temp: File? = null
-            var total = -1L
-            try {
-                var size = Downloads.size(context, uri)
-                var open: () -> java.io.InputStream = {
-                    context.contentResolver.openInputStream(uri) ?: throw IOException("Non riesco a leggere «$name».")
-                }
-                if (size < 0) {
-                    // Il fornitore non dice la dimensione: copio il file nella cache e invio la copia.
-                    val copy = File.createTempFile("invio", ".bin", context.cacheDir)
-                    temp = copy
-                    open().use { input -> copy.outputStream().use { copyAtMost(input, it, MAX_CACHE_COPY) } }
-                    size = copy.length()
-                    open = { copy.inputStream() }
-                }
-                total = size
-                session.call { c, t ->
-                    c.sendFile(t, me, to, name, StreamBody(total, open) { progress(TransferProgress(title, it, total)) })
-                }
-                sent++
-                lastName = name
-            } catch (e: Exception) {
-                val prefix = if (sent > 0) "$sent file inviati, poi: " else ""
-                // Oltre il limite il server chiude subito la connessione mentre il telefono sta ancora inviando.
-                val why = if (e is SyncUnreachableException && total > BIG_FILE) {
-                    "il server ha chiuso la connessione durante l'invio: forse il file è troppo grande per il server " +
-                        "(di solito il limite è 100 MB) oppure la connessione è caduta."
-                } else {
-                    FileModel.sendError(e)
-                }
-                return "$prefix«$name»: $why"
-            } finally {
-                temp?.delete()
-            }
+            engine.send(to, name, uri.toString(), Downloads.size(context, uri))
+            name
         }
-        return if (sent == 1) FileModel.sentText(to, lastName) else FileModel.sentManyText(to, sent)
+        return if (names.size == 1) "Invio «${names[0]}» a $to: lo vedi in «Trasferimenti»." else "Invio ${names.size} file a $to: li vedi in «Trasferimenti»."
     }
 
     /** Invia un testo al PC [to] (arriva come «Testo da …» con «Copia negli appunti»). */
@@ -383,6 +426,7 @@ class Transfers(
         _texts.value.forEach { notifications.cancelText(it.id) }
         _files.value.forEach { notifications.cancelFile(it.id) }
         attempts.clear()
+        engine.clear()
         // Anche sul disco: i messaggi di un account non devono ricomparire dopo un cambio di account.
         updateTexts { emptyList() }
         updateFiles { emptyList() }
@@ -400,21 +444,5 @@ class Transfers(
         val next = change(_files.value)
         _files.value = next
         store.savePendingFiles(next)
-    }
-}
-
-/** Al massimo 1 GB copiato nella cache (quando il fornitore non dice la dimensione): il disco del telefono non si riempie. */
-private const val MAX_CACHE_COPY = 1024L * 1024 * 1024
-private const val BIG_FILE = 50L * 1024 * 1024
-
-private fun copyAtMost(input: java.io.InputStream, output: java.io.OutputStream, limit: Long) {
-    val buffer = ByteArray(64 * 1024)
-    var total = 0L
-    while (true) {
-        val n = input.read(buffer)
-        if (n < 0) return
-        total += n
-        if (total > limit) throw IOException("il file è più grande di 1 GB: troppo per inviarlo da qui.")
-        output.write(buffer, 0, n)
     }
 }

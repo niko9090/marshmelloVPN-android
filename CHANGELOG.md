@@ -1,5 +1,30 @@
 # Novità di marshmelloVPN per Android
 
+## 1.6.0
+
+**File senza limite di grandezza, a pezzi, con pausa e ripresa**
+- I file si inviano e si ricevono a pezzi da 8 MB, 4 alla volta, ognuno con la sua impronta: si va più veloci e un pezzo
+  rovinato si rimanda da solo. Quanti pezzi insieme lo scegli nel menu, da 1 a 8 («Pezzi insieme per i file»).
+- Dal telefono non c'è più nessun limite di grandezza: via la copia di 1 GB al massimo e l'avviso dei 100 MB. Resta solo
+  lo spazio libero sul server: se il file non ci sta, il server lo dice («Sul server ci sono … liberi»).
+- Nella plancia c'è l'elenco «Trasferimenti»: per ogni file il nome, a chi o da chi, la barra, la velocità e il tempo che
+  manca, con **Pausa**, **Riprendi** e **Annulla**. Alla fine sparisce con il messaggio di sempre («inviato a …», «File
+  ricevuto da …»).
+- I file continuano a viaggiare a schermo spento: c'è la notifica con l'avanzamento e i pulsanti Pausa e Riprendi.
+- Se la rete cade o il server non risponde, il pezzo si riprova da solo, con attese sempre più lunghe fino a un minuto,
+  finché non metti in pausa o annulli.
+- Dopo un riavvio dell'app o del telefono i trasferimenti riprendono da dove erano, tranne quelli che avevi messo in
+  pausa. Se intanto il file da inviare è cambiato, l'invio si annulla e te lo dice. Se il server non aveva più l'invio
+  (scaduto), si ricomincia da capo una volta e te lo dice.
+- Un file ricevuto si controlla con la sua impronta: se non torna lo si scarica di nuovo; se non torna neanche la seconda
+  volta, «File arrivato rovinato» e il file resta sul server.
+- Annulla un invio: il server butta via i pezzi. Annulla una ricezione: il file resta sul server, in elenco con
+  «Riprova» e «Rifiuta».
+- Serve il server rdpm-sync 1.4.0. Con un server più vecchio il file va come prima, in un'unica richiesta, senza pausa
+  né pezzi.
+- Un invio riprende dopo un riavvio se il telefono può ancora leggere il file: con «Invia file…» sì; con «Condividi» da
+  un'altra app dipende da quell'app.
+
 ## 1.5.0
 
 **Il telefono segue da solo i cambi fatti dal server**

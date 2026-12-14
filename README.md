@@ -87,6 +87,10 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   «Copia negli appunti».
 - In arrivo: «File da …» con «Accetta»/«Rifiuta» (i file finiscono in Download/marshmelloVPN); i testi arrivano da
   soli, con la notifica «Testo da …» e la finestra con «Copia negli appunti».
+- I file viaggiano a pezzi da 8 MB, 4 alla volta (da 1 a 8 nel menu «Pezzi insieme per i file»), senza limite di
+  grandezza: conta solo lo spazio libero sul server. L'elenco «Trasferimenti» nella plancia mostra barra, velocità e
+  tempo che manca, con **Pausa**, **Riprendi** e **Annulla**; a schermo spento lo stesso fa la notifica. Dopo un
+  riavvio riprendono da dove erano. Serve rdpm-sync 1.4.0: con un server più vecchio un file va in un'unica richiesta.
 - File e testi in arrivo si controllano mentre la VPN è accesa o l'app è aperta (ogni 30 secondi con l'app davanti).
   Con la VPN spenta e l'app chiusa arrivano quando riapri l'app.
 
@@ -128,9 +132,10 @@ Il rilascio si fa con `.\scripts\release.ps1 -Version x.y.z`: versione, prove, A
 - `core` — logica pura provata sulla JVM: segreto di accesso, chiavi e profilo WireGuard, file `.rdpmconfig`, client
   HTTP del server, scelta dell'endpoint e prova della rete di casa, collegamento via HTTPS (ordine dei tentativi, ponte
   UDP ↔ WebSocket), scambio con Tailscale, protocollo fra PC e
-  Wake-on-LAN, testi della plancia, aggiornamenti.
+  Wake-on-LAN, testi della plancia, aggiornamenti, file a pezzi (invio e ricezione con pausa e ripresa).
 - `data` — salvataggi e segreti cifrati, account.
 - `vpn` — tunnel (GoBackend di WireGuard), reti del telefono, scambio con Tailscale, accensione dei PC, riavvio,
   riquadro rapido.
-- `work` — giro ogni 30 secondi, file e testi, notifiche, aggiornamenti.
+- `work` — giro ogni 30 secondi, file e testi (con il servizio in primo piano dei trasferimenti), notifiche,
+  aggiornamenti.
 - `ui` — schermate Compose.

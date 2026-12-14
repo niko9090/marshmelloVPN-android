@@ -60,10 +60,12 @@ import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.DashboardStatus
 import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.FileModel
+import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
+import io.github.niko9090.marshmellovpn.core.TransferText
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.work.sensitiveClip
 
@@ -83,6 +85,7 @@ private sealed interface HomeDialog {
     data object Info : HomeDialog
     data object RdpMissing : HomeDialog
     data object SignInAgain : HomeDialog
+    data object ParallelParts : HomeDialog
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -96,11 +99,10 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
     val texts by vm.texts.collectAsState()
     val textsSeenUpTo by vm.textsSeenUpTo.collectAsState()
     val files by vm.files.collectAsState()
-    val receiving by vm.receiving.collectAsState()
+    val transfers by vm.transfers.collectAsState()
     val update by vm.update.collectAsState()
     val signInReason by vm.signInNeeded.collectAsState()
     val phoneRemoved by vm.phoneRemoved.collectAsState()
-    val transfer by vm.transfer.collectAsState()
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
@@ -189,6 +191,10 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                                 trailingIcon = { if (vm.askBeforeSaving) Icon(Icons.Filled.Check, contentDescription = "Attivo") },
                                 onClick = { menu = false; vm.changeAskBeforeSaving(!vm.askBeforeSaving) },
                             )
+                            DropdownMenuItem(
+                                text = { Text(FileParts.parallelMenu(vm.parallelParts)) },
+                                onClick = { menu = false; dialog = HomeDialog.ParallelParts },
+                            )
                             DropdownMenuItem(text = { Text("Controlla aggiornamenti") }, onClick = { menu = false; vm.checkUpdates() })
                             val others = rows.filter { PlanciaModel.isMine(it, user) && !it.isThisDevice }
                             if (others.isNotEmpty()) {
@@ -261,7 +267,19 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                     }
                 }
             }
-            (transfer ?: receiving)?.let { p -> item { TransferCard(p) } }
+            if (transfers.isNotEmpty()) {
+                item(key = "trasferimenti") {
+                    Text(TransferText.TITLE, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
+                }
+                items(transfers, key = { "t-" + it.key }) { t ->
+                    TransferRow(
+                        t,
+                        onPause = { vm.pauseTransfer(t.key) },
+                        onResume = { vm.resumeTransfer(t.key) },
+                        onCancel = { vm.cancelTransfer(t.key) },
+                    )
+                }
+            }
             newTexts.lastOrNull()?.let { last ->
                 item(key = "messaggi-nuovi") {
                     NewMessagesCard(
@@ -271,8 +289,10 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                     )
                 }
             }
-            items(files, key = { "f-" + it.id }) { f ->
-                FileCard(f, asking = vm.askBeforeSaving, onAccept = { vm.accept(f.id) }, onReject = { vm.reject(f.id) }, enabled = transfer == null)
+            // Un file che si sta già ricevendo si vede solo fra i trasferimenti.
+            val waiting = files.filter { f -> transfers.none { !it.outgoing && it.serverId == f.id } }
+            items(waiting, key = { "f-" + it.id }) { f ->
+                FileCard(f, asking = vm.askBeforeSaving, onAccept = { vm.accept(f.id) }, onReject = { vm.reject(f.id) }, enabled = true)
             }
 
             item {
@@ -423,6 +443,7 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
             "Serve un'app per il desktop remoto", RemoteDesktop.MISSING_TEXT, onDismiss = { dialog = null },
             action = "Apri il Play Store", onAction = { RemoteDesktop.openStore(context) },
         )
+        HomeDialog.ParallelParts -> ParallelPartsDialog(vm.parallelParts, onPick = { vm.changeParallelParts(it) }, onDismiss = { dialog = null })
         HomeDialog.SignInAgain -> InputDialog(
             "Accedi di nuovo", "Password di «$user»", "", "Accedi",
             onConfirm = { vm.signInAgain(it) }, onDismiss = { dialog = null }, password = true,

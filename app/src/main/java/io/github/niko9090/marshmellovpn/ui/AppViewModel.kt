@@ -11,6 +11,7 @@ import io.github.niko9090.marshmellovpn.MarshmelloApp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.ExitState
 import io.github.niko9090.marshmellovpn.core.FileModel
+import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.ImportSummary
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
@@ -20,13 +21,9 @@ import io.github.niko9090.marshmellovpn.core.SyncUnreachableException
 import io.github.niko9090.marshmellovpn.data.ImportResult
 import io.github.niko9090.marshmellovpn.data.NameTakenException
 import io.github.niko9090.marshmellovpn.data.SignInRequest
-import io.github.niko9090.marshmellovpn.work.TransferProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,7 +61,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val texts = graph.transfers.texts
     val textsSeenUpTo = graph.transfers.textsSeenUpTo
     val files = graph.transfers.files
-    val receiving = graph.transfers.receiving
+    /** L'elenco «Trasferimenti»: i file in viaggio, in coda o in pausa. */
+    val transfers = graph.transfers.views
     val update = graph.updates.ui
     val signInNeeded = graph.signInNeeded
     val phoneRemoved = graph.poller.phoneRemoved
@@ -80,8 +78,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf<String?>(null)
         private set
     var setupError by mutableStateOf<String?>(null)
-    private val _transfer = MutableStateFlow<TransferProgress?>(null)
-    val transfer: StateFlow<TransferProgress?> = _transfer.asStateFlow()
     var exitWanted by mutableStateOf(store.exitWanted)
         private set
 
@@ -423,14 +419,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- file e testi ----------
 
+    /** Ogni file diventa un trasferimento a pezzi; l'avanzamento si vede in «Trasferimenti». */
     fun sendFiles(to: DashboardRow, uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _transfer.value = TransferProgress("Invio a ${to.name}…", 0, 0)
-            val message = io { graph.transfers.sendFiles(to.device, uris, ::showProgress) }
-            _transfer.value = null
-            say(message)
-        }
+        viewModelScope.launch { say(io { graph.transfers.sendFiles(to.device, uris) }) }
+    }
+
+    fun pauseTransfer(key: String) = graph.transfers.pause(key)
+
+    fun resumeTransfer(key: String) = graph.transfers.resume(key)
+
+    fun cancelTransfer(key: String) = graph.transfers.cancel(key)
+
+    /** Quanti pezzi di un file viaggiano insieme (da 1 a 8). */
+    var parallelParts by mutableStateOf(store.parallelParts)
+        private set
+
+    fun changeParallelParts(value: Int) {
+        store.parallelParts = value
+        parallelParts = store.parallelParts
+        say(FileParts.parallelText(parallelParts))
     }
 
     fun sendText(to: DashboardRow, text: String) = work("Invio il testo a ${to.name}…") {
@@ -461,18 +469,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun accept(id: String) {
-        viewModelScope.launch {
-            _transfer.value = TransferProgress("Ricevo il file…", 0, 0)
-            val message = io { graph.transfers.accept(id, ::showProgress) }
-            _transfer.value = null
-            say(message)
-        }
-    }
-
-    /** Al massimo un aggiornamento per punto percentuale (i byte arrivano a blocchi da 64 KB). */
-    private fun showProgress(p: TransferProgress) {
-        val old = _transfer.value
-        if (old == null || old.title != p.title || (p.fraction * 100).toInt() != (old.fraction * 100).toInt()) _transfer.value = p
+        viewModelScope.launch { say(io { graph.transfers.accept(id) }) }
     }
 
     fun reject(id: String) = work(null) { say(io { graph.transfers.reject(id) }) }

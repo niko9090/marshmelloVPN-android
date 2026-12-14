@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- I file grandi continuano a viaggiare a schermo spento: servizio in primo piano con la notifica di avanzamento. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Da Android 12 gli aggiornamenti dell'app installata da sé stessa possono non chiedere la conferma. -->
@@ -97,6 +100,12 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+
+        <!-- I trasferimenti di file in corso (invio e ricezione a pezzi): tiene viva l'app e mostra l'avanzamento. -->
+        <service
+            android:name=".work.TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <receiver
             android:name=".vpn.BootReceiver"

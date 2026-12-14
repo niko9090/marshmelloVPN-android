@@ -40,12 +40,18 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
     /** Da dove passerebbe adesso una richiesta a questo server: [CleartextRoute.Tunnel] anche per ogni «https://». */
     fun route(): CleartextRoute = if (base.isHttps) CleartextRoute.Tunnel else cleartextRoute(base.host)
     private val quick: OkHttpClient = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+    /**
+     * Per i file: nessun limite alla durata della chiamata (un file grande su una rete lenta può volerci ore), ma una
+     * connessione ferma per 2 minuti si chiude.
+     */
     private val transfer: OkHttpClient = http.newBuilder()
-        .callTimeout(30, TimeUnit.MINUTES).readTimeout(2, TimeUnit.MINUTES).writeTimeout(2, TimeUnit.MINUTES).build()
+        .readTimeout(2, TimeUnit.MINUTES).writeTimeout(2, TimeUnit.MINUTES).build()
 
     companion object {
         const val DEVICE_HEADER = "X-Device-Name"
         const val FILE_NAME_HEADER = "X-File-Name"
+        const val PART_SHA_HEADER = "X-Part-Sha256"
+        const val FILE_SHA_HEADER = "X-File-Sha256"
         private val JSON_TYPE: MediaType = "application/json; charset=utf-8".toMediaType()
         private val OCTET: MediaType = "application/octet-stream".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
@@ -209,11 +215,133 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
     // ---------- file e testi ----------
 
-    /** Invia un file al PC [to] (un altro dispositivo dell'account); [device] è il nome di questo telefono nella VPN. */
-    fun sendFile(token: String, device: String, to: String, fileName: String, body: RequestBody) {
+    /**
+     * Invia un file al PC [to] (un altro dispositivo dell'account) in un'unica richiesta: la rotta di prima di rdpm-sync
+     * 1.4.0, per i server vecchi. [device] è il nome di questo telefono nella VPN.
+     */
+    fun sendFile(token: String, device: String, to: String, fileName: String, body: RequestBody, abort: Abort? = null) {
         val url = base.newBuilder().addPathSegments("v1/vpn/files")
             .addQueryParameter("to", to).addQueryParameter("name", fileName).build()
-        send(transfer, authorized(url, token).header(DEVICE_HEADER, device).post(body).build()).close()
+        send(transfer, authorized(url, token).header(DEVICE_HEADER, device).post(body).build(), abort).close()
+    }
+
+    // ---------- file a pezzi (rdpm-sync 1.4.0) ----------
+
+    private fun uploads(): HttpUrl.Builder = base.newBuilder().addPathSegments("v1/vpn/files/uploads")
+
+    /**
+     * Comincia un invio a pezzi (`POST /v1/vpn/files/uploads`). Un server vecchio risponde 404 o 405 (vedi
+     * [FileParts.oldServer]); senza spazio sul server 507 `server_full`.
+     */
+    fun startUpload(token: String, device: String, to: String, fileName: String, size: Long, abort: Abort? = null): UploadStart {
+        val body = buildJsonObject {
+            put("to", to)
+            put("name", fileName)
+            put("size", size)
+        }
+        val req = authorized(uploads().build(), token).header(DEVICE_HEADER, device).post(body.toString().toRequestBody(JSON_TYPE)).build()
+        send(quick, req, abort).use { r ->
+            try {
+                val o = parseObject(r)
+                val id = o.str("id") ?: throw IllegalArgumentException()
+                val partSize = (o["partSize"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 } ?: throw IllegalArgumentException()
+                val parts = (o["parts"] as? JsonPrimitive)?.longOrNull?.toInt() ?: FileParts.count(size, partSize)
+                return UploadStart(id, partSize, parts)
+            } catch (e: SyncServerException) {
+                throw e
+            } catch (e: Exception) {
+                throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+            }
+        }
+    }
+
+    /** Manda il pezzo [index] con la sua impronta SHA-256 (`PUT …/uploads/{id}/parts/{n}`, risposta 204). */
+    fun putPart(token: String, device: String, id: String, index: Int, body: RequestBody, sha256: String, abort: Abort? = null) {
+        val url = uploads().addPathSegment(id).addPathSegment("parts").addPathSegment(index.toString()).build()
+        val req = authorized(url, token).header(DEVICE_HEADER, device).header(PART_SHA_HEADER, sha256).put(body).build()
+        send(transfer, req, abort).close()
+    }
+
+    /** Cosa ha già il server di un invio non finito (`GET …/uploads/{id}`): per riprendere solo i pezzi mancanti. */
+    fun uploadStatus(token: String, device: String, id: String, abort: Abort? = null): UploadStatus {
+        val req = authorized(uploads().addPathSegment(id).build(), token).header(DEVICE_HEADER, device).get().build()
+        send(quick, req, abort).use { r -> return parseStatus(r) }
+    }
+
+    /** Gli invii non finiti di questo telefono (`GET /v1/vpn/files/uploads`). */
+    fun listUploads(token: String, device: String): List<UploadStatus> {
+        val req = authorized(uploads().build(), token).header(DEVICE_HEADER, device).get().build()
+        send(quick, req).use { r ->
+            try {
+                val root = parse(r)
+                val arr = (root as? JsonArray) ?: ((root as? JsonObject)?.get("uploads") as? JsonArray) ?: throw IllegalArgumentException()
+                return arr.map { statusOf(it as JsonObject) }
+            } catch (e: SyncServerException) {
+                throw e
+            } catch (e: Exception) {
+                throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+            }
+        }
+    }
+
+    /** Tutti i pezzi ci sono: il file diventa visibile al destinatario (`POST …/uploads/{id}/complete`). */
+    fun completeUpload(token: String, device: String, id: String, abort: Abort? = null) {
+        val url = uploads().addPathSegment(id).addPathSegment("complete").build()
+        send(quick, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build(), abort).close()
+    }
+
+    /** Annulla un invio a pezzi: il server cancella quello che ha (`DELETE …/uploads/{id}`). */
+    fun cancelUpload(token: String, device: String, id: String) {
+        send(quick, authorized(uploads().addPathSegment(id).build(), token).header(DEVICE_HEADER, device).delete().build()).close()
+    }
+
+    /**
+     * Scarica il file pronto [id], tutto o solo i byte [range] (`GET /v1/vpn/files/{id}/content` con `Range`). Non
+     * cancella niente sul server. [sink] riceve le intestazioni e il flusso. Un server vecchio risponde 404 senza codice.
+     */
+    fun content(token: String, device: String, id: String, range: LongRange?, abort: Abort? = null, sink: (ContentInfo, InputStream) -> Unit) {
+        val url = base.newBuilder().addPathSegments("v1/vpn/files").addPathSegment(id).addPathSegment("content").build()
+        val req = authorized(url, token).header(DEVICE_HEADER, device)
+        if (range != null) req.header("Range", "bytes=${range.first}-${range.last}")
+        send(transfer, req.get().build(), abort).use { r ->
+            val start = if (r.code == 206) contentStart(r.header("Content-Range")) else 0L
+            val info = ContentInfo(r.header(FILE_SHA_HEADER)?.trim()?.lowercase() ?: "", start)
+            val body = r.body ?: throw SyncUnreachableException(SyncErrorText.NO_ANSWER)
+            try {
+                body.byteStream().use { sink(info, it) }
+            } catch (e: InterruptedIOException) {
+                throw SyncUnreachableException(SyncErrorText.NO_ANSWER, e)
+            } catch (e: IOException) {
+                if (e is FileChangedException) throw e
+                throw SyncUnreachableException(SyncErrorText.UNREACHABLE, e)
+            }
+        }
+    }
+
+    /** Chi riceve ha tutto il file: il server lo cancella (`POST /v1/vpn/files/{id}/done`). */
+    fun fileDone(token: String, device: String, id: String, abort: Abort? = null) {
+        val url = base.newBuilder().addPathSegments("v1/vpn/files").addPathSegment(id).addPathSegment("done").build()
+        send(quick, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build(), abort).close()
+    }
+
+    private fun parseStatus(r: Response): UploadStatus = try {
+        statusOf(parseObject(r))
+    } catch (e: SyncServerException) {
+        throw e
+    } catch (e: Exception) {
+        throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+    }
+
+    private fun statusOf(o: JsonObject): UploadStatus {
+        val received = (o["received"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.toInt() }?.toSet() ?: emptySet()
+        return UploadStatus(
+            id = o.str("id") ?: throw IllegalArgumentException(),
+            to = o.str("to") ?: "",
+            name = o.str("name") ?: "",
+            size = (o["size"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            partSize = (o["partSize"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            received = received,
+        )
     }
 
     fun sendBytes(token: String, device: String, to: String, fileName: String, bytes: ByteArray) =
@@ -245,9 +373,9 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
      * Scarica il file: [sink] riceve il flusso e restituisce quanti byte ha scritto. Il server lo cancella solo a
      * scaricamento finito. @throws IOException se arriva incompleto.
      */
-    fun accept(token: String, device: String, file: IncomingFile, sink: (InputStream) -> Long) {
+    fun accept(token: String, device: String, file: IncomingFile, abort: Abort? = null, sink: (InputStream) -> Long) {
         val url = base.newBuilder().addPathSegments("v1/vpn/files").addPathSegment(file.id).addPathSegment("accept").build()
-        send(transfer, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build()).use { r ->
+        send(transfer, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build(), abort).use { r ->
             val body = r.body ?: throw IOException("Risposta vuota.")
             val written = try {
                 body.byteStream().use(sink)
@@ -282,11 +410,13 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
             .post(body.toString().toRequestBody(JSON_TYPE)).build()
 
     /** Esegue la chiamata e traduce rete e codici HTTP nelle eccezioni del contratto. La risposta va chiusa. */
-    private fun send(client: OkHttpClient, request: Request): Response {
+    private fun send(client: OkHttpClient, request: Request, abort: Abort? = null): Response {
         // «http://» solo dentro il tunnel: altrimenti la richiesta (col token o col segreto di accesso) non parte.
         if (!request.url.isHttps && cleartextRoute(request.url.host) != CleartextRoute.Tunnel) throw CleartextBlockedException(baseUrl)
         val response = try {
-            client.newCall(request).execute()
+            val call = client.newCall(request)
+            abort?.attach(call)
+            call.execute()
         } catch (e: InterruptedIOException) {
             throw SyncUnreachableException(SyncErrorText.NO_ANSWER, e)
         } catch (e: IOException) {
@@ -327,6 +457,13 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
     private fun parseObject(r: Response): JsonObject =
         parse(r) as? JsonObject ?: throw SyncServerException(r.code, "invalid_response", SyncErrorText.INVALID_RESPONSE)
+}
+
+/** Il primo byte di `Content-Range: bytes a-b/n` (0 se manca o non si legge). */
+internal fun contentStart(header: String?): Long {
+    val h = header?.trim() ?: return 0L
+    if (!h.startsWith("bytes", ignoreCase = true)) return 0L
+    return h.substring(5).trim().substringBefore('-').trim().toLongOrNull() ?: 0L
 }
 
 /** L'errore del server dal corpo `{"error":"<codice>","message":"…","retryAfterSeconds":n}`. */

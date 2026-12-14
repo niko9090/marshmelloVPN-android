@@ -55,7 +55,7 @@ class AppGraph(app: Application) {
     )
     val accounts = Accounts(store, session)
     val waker = Waker(store, networks, tunnel)
-    val transfers = Transfers(app, store, session, notifications) { work -> scope.launch(Dispatchers.IO) { work() } }
+    val transfers = Transfers(app, store, session, notifications, scope)
     val poller = Poller(store, session, tunnel, transfers, waker, notifications)
     val updates = UpdateManager(app, store, notifications)
 
@@ -113,6 +113,8 @@ class AppGraph(app: Application) {
                 if (updates.replyAfterRemoteUpdate()) return@launch
             }
         }
+        // I file a pezzi lasciati a metà riprendono da soli (tranne quelli in pausa).
+        transfers.start()
         poller.start(scope)
         // La riconferma gira finché la VPN è voluta (ogni fase tranne spenta e «mi scollego»); ogni giro va su
         // Dispatchers.IO, mai sul thread principale.
