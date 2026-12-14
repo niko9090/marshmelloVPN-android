@@ -3,8 +3,10 @@
 ## 1.5.0
 
 **Il telefono segue da solo i cambi fatti dal server**
-- Con la VPN accesa il telefono chiede di nuovo il suo profilo al server: 1 minuto dopo l'accensione e poi ogni 15
-  minuti.
+- Finché vuoi la VPN accesa, anche quando non riesce a collegarsi, il telefono chiede di nuovo il suo profilo al
+  server: 1 minuto dopo l'accensione e poi ogni 15 minuti. La domanda esce sempre dal Wi-Fi, dai dati mobili o dal cavo,
+  mai dalla VPN: così arriva anche con «Uscita da casa» accesa e con la VPN che non risponde. Se il telefono non ha
+  nessuna rete, salta il giro.
 - Se dalla plancia del server gli hanno dato un altro indirizzo, lo prende da solo e rimette su la VPN (un attimo di
   pausa). Se è cambiato solo il nome, lo salva senza toccare la VPN.
 - Se il server l'aveva tolto dalla rete perché non si collegava da tempo, o qualcuno l'aveva eliminato dalla plancia,

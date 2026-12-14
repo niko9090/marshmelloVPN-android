@@ -10,18 +10,26 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.net.InetAddress
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
 
 /**
- * La riconferma del profilo (rdpm-sync 1.4.0): con la VPN accesa il telefono chiede di nuovo il suo profilo al server
- * (`POST /v1/vpn/devices` con nome, chiave pubblica e indirizzo), 1 minuto dopo l'accensione e poi ogni 15 minuti.
+ * La riconferma del profilo (rdpm-sync 1.4.0): finché la VPN è voluta, anche col tunnel che non risponde, il telefono
+ * chiede di nuovo il suo profilo al server (`POST /v1/vpn/devices` con nome, chiave pubblica e indirizzo), 1 minuto dopo
+ * l'accensione e poi ogni 15 minuti, sempre dalla rete vera e mai dal tunnel.
  */
 class RiconfermaTest {
     private lateinit var server: MockWebServer
@@ -69,10 +77,51 @@ class RiconfermaTest {
         val log = mutableListOf<String>()
     }
 
-    private fun reconfirm(phone: Phone, vault: Vault = Vault("tok")): Reconfirm {
+    /** I socket aperti dalla «rete vera» finta (nell'app: la `socketFactory` della rete Wi-Fi, dati mobili o cavo). */
+    private class CountingSockets : SocketFactory() {
+        val created = AtomicInteger()
+        private val real: SocketFactory = getDefault()
+        private fun count(s: Socket): Socket = s.also { created.incrementAndGet() }
+        override fun createSocket(): Socket = count(real.createSocket())
+        override fun createSocket(host: String?, port: Int): Socket = count(real.createSocket(host, port))
+        override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int): Socket =
+            count(real.createSocket(host, port, local, localPort))
+        override fun createSocket(host: InetAddress?, port: Int): Socket = count(real.createSocket(host, port))
+        override fun createSocket(host: InetAddress?, port: Int, local: InetAddress?, localPort: Int): Socket =
+            count(real.createSocket(host, port, local, localPort))
+    }
+
+    private val sockets = CountingSockets()
+
+    /** I nomi chiesti al DNS della «rete vera» finta. */
+    private val names = mutableListOf<String>()
+
+    /**
+     * Il client fuori dal tunnel: socket da [sockets] e nomi dal DNS finto, che porta il nome del server
+     * (server.example.com, che il DNS di sistema non conosce) a MockWebServer.
+     */
+    private fun outside(): () -> SyncClient {
+        val url = "http://server.example.com:${server.port}/"
+        val addresses = InetAddress.getAllByName(server.hostName).toList()
+        val dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                synchronized(names) { names += hostname }
+                return addresses
+            }
+        }
+        return { SyncClient(url, SyncClient.boundHttp(sockets, dns)) }
+    }
+
+    /** La sessione dell'account: il suo client (quello che può passare dal tunnel) la riconferma non lo deve mai usare. */
+    private fun session(vault: Vault): AccountSession {
         vault.serverUrl = server.url("/").toString()
+        return AccountSession(vault, { "Telefono" }, iterations = 10, clientFactory = { throw AssertionError("client del tunnel usato") })
+    }
+
+    private fun reconfirm(phone: Phone, vault: Vault = Vault("tok")): Reconfirm {
         return Reconfirm(
-            session = AccountSession(vault, { "Telefono" }, iterations = 10),
+            session = session(vault),
+            outsideClient = outside(),
             inAccount = { phone.inAccount },
             readProfile = { phone.profile },
             saveProfile = { phone.profile = it; phone.saved += it },
@@ -91,8 +140,9 @@ class RiconfermaTest {
         address: String = "10.66.0.11/32",
         endpoint: String = "server.example.com:51820",
         lan: String = "192.0.2.10:51820",
+        code: Int = 200,
     ) = json(
-        200,
+        code,
         """{"name":"$name","address":"$address","serverPublicKey":"$serverKey","endpoint":"$endpoint",""" +
             """"lanEndpoint":"$lan","allowedIPs":"10.66.0.0/24","dns":"","persistentKeepalive":25}""",
     )
@@ -278,9 +328,9 @@ class RiconfermaTest {
         var reads = 0
         var saved: VpnProfile? = null
         var tunnel = 0
-        val vault = Vault("tok").apply { serverUrl = server.url("/").toString() }
         val r = Reconfirm(
-            session = AccountSession(vault, { "Telefono" }, iterations = 10),
+            session = session(Vault("tok")),
+            outsideClient = outside(),
             inAccount = { true },
             readProfile = { if (reads++ == 0) registered else registered.copy(address = "10.66.0.77/32") },
             saveProfile = { saved = it },
@@ -297,9 +347,9 @@ class RiconfermaTest {
     fun `chiave cambiata durante la chiamata - la risposta non si applica`() {
         var keys = 0
         var saved: VpnProfile? = null
-        val vault = Vault("tok").apply { serverUrl = server.url("/").toString() }
         val r = Reconfirm(
-            session = AccountSession(vault, { "Telefono" }, iterations = 10),
+            session = session(Vault("tok")),
+            outsideClient = outside(),
             inAccount = { true },
             readProfile = { registered },
             saveProfile = { saved = it },
@@ -311,22 +361,142 @@ class RiconfermaTest {
         assertNull(saved)
     }
 
+    // ---------- fuori dal tunnel ----------
+
+    @Test
+    fun `la richiesta esce dalla rete vera - socket e nomi della rete, mai il client del tunnel`() {
+        val phone = Phone(registered)
+        server.enqueue(grant())
+        assertEquals(ReconfirmOutcome.Unchanged, reconfirm(phone).round())
+        assertEquals(1, server.requestCount)
+        assertTrue(sockets.created.get() >= 1)
+        assertEquals(listOf("server.example.com"), names.distinct())
+        assertEquals("server.example.com:${server.port}", server.takeRequest().getHeader("Host"))
+    }
+
+    @Test
+    fun `anche il nuovo accesso su 401 esce dalla rete vera`() {
+        val phone = Phone(registered)
+        server.enqueue(json(401, """{"error":"unauthorized","message":"Token scaduto."}"""))
+        server.enqueue(json(200, """{"token":"nuovo"}"""))
+        server.enqueue(grant())
+        assertEquals(ReconfirmOutcome.Unchanged, reconfirm(phone, Vault("scaduto")).round())
+        assertEquals(3, server.requestCount)
+        assertTrue(sockets.created.get() >= 1)
+        // Il client della sessione (quello che può passare dal tunnel) lancerebbe AssertionError: non è mai stato usato.
+    }
+
+    @Test
+    fun `nessuna rete vera - il giro si salta e la riga non si ripete`() {
+        val phone = Phone(registered)
+        val r = Reconfirm(
+            session = session(Vault("tok")),
+            outsideClient = { null },
+            inAccount = { phone.inAccount },
+            readProfile = { phone.profile },
+            saveProfile = { phone.profile = it },
+            publicKey = { phone.key },
+            onTunnelChanged = { phone.tunnelChanges++ },
+            log = { phone.log += it },
+        )
+        repeat(3) { assertEquals(ReconfirmOutcome.NoNetwork, r.round()) }
+        assertEquals(0, server.requestCount)
+        assertEquals(listOf(Reconfirm.NO_NETWORK), phone.log)
+        assertEquals(registered, phone.profile)
+    }
+
+    @Test
+    fun `client fuori dal tunnel - solo con un server https`() {
+        val resolve = { _: String -> listOf(InetAddress.getLoopbackAddress()) }
+        val ok = Reconfirm.outsideClient("https://server.example.com:8443", SocketFactory.getDefault(), resolve)
+        assertNotNull(ok)
+        assertEquals("https://server.example.com:8443/", ok!!.baseUrl)
+        // Fuori dal tunnel niente in chiaro: un indirizzo «http://» (anche quello interno del server) non si usa mai.
+        assertNull(Reconfirm.outsideClient("http://10.66.0.1:8787", SocketFactory.getDefault(), resolve))
+        assertNull(Reconfirm.outsideClient("http://server.example.com", SocketFactory.getDefault(), resolve))
+        assertNull(Reconfirm.outsideClient("", SocketFactory.getDefault(), resolve))
+        assertNull(Reconfirm.outsideClient("non è un indirizzo", SocketFactory.getDefault(), resolve))
+    }
+
+    // ---------- quando gira: finché la VPN è voluta, anche col tunnel giù ----------
+
+    @Test
+    fun `fasi in cui la riconferma gira - tutte tranne spenta e mi scollego`() {
+        assertFalse(Reconfirm.wanted(TunnelPhase.Off))
+        assertFalse(Reconfirm.wanted(TunnelPhase.Stopping))
+        assertTrue(Reconfirm.wanted(TunnelPhase.Starting))
+        assertTrue(Reconfirm.wanted(TunnelPhase.Up))
+        assertTrue(Reconfirm.wanted(TunnelPhase.Error))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `telefono tolto dal server dopo 30 giorni - col tunnel giù la riconferma lo registra di nuovo`() = runTest {
+        // Il server non conosce più la chiave: nessun handshake, nessun modo risponde e il tunnel resta giù fra un nuovo
+        // tentativo e l'altro. La riconferma parte lo stesso, dalla rete vera, e il server ricrea la riga con lo stesso
+        // indirizzo (201).
+        val phone = Phone(registered)
+        val r = reconfirm(phone)
+        server.enqueue(grant(code = 201))
+        val phase = MutableStateFlow(TunnelPhase.Starting)
+        backgroundScope.launch { r.whileWanted(phase, StandardTestDispatcher(testScheduler)) }
+        runCurrent()
+        phase.value = TunnelPhase.Error
+        runCurrent()
+        advanceTimeBy(MINUTE - 1)
+        runCurrent()
+        assertEquals(0, server.requestCount)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, server.requestCount)
+        val req = server.takeRequest()
+        assertEquals("/v1/vpn/devices", req.path)
+        assertEquals("10.66.0.11", bodyOf(req)["address"]!!.jsonPrimitive.content)
+        assertEquals(registered, phone.profile)
+        // Di nuovo nell'account: la scheda «Registra di nuovo» si toglie.
+        assertEquals(1, phone.confirmations)
+        assertTrue(sockets.created.get() >= 1)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `telefono tolto dal server - anche col tunnel su ma senza risposta la riconferma lo registra di nuovo`() = runTest {
+        val phone = Phone(registered)
+        val r = reconfirm(phone)
+        server.enqueue(grant(code = 201))
+        val phase = MutableStateFlow(TunnelPhase.Off)
+        backgroundScope.launch { r.whileWanted(phase, StandardTestDispatcher(testScheduler)) }
+        runCurrent()
+        phase.value = TunnelPhase.Starting
+        runCurrent()
+        phase.value = TunnelPhase.Up
+        runCurrent()
+        advanceTimeBy(MINUTE)
+        runCurrent()
+        assertEquals(1, server.requestCount)
+        assertEquals(1, phone.confirmations)
+    }
+
     // ---------- i tempi (orologio finto delle coroutine) ----------
+
+    /** Una riconferma che segna solo l'ora di ogni giro (nessuna rete). */
+    private fun counting(rounds: MutableList<Long>, now: () -> Long) = Reconfirm(
+        session = AccountSession(Vault("tok"), { "Telefono" }),
+        outsideClient = { null },
+        inAccount = { rounds += now(); false },
+        readProfile = { null },
+        saveProfile = {},
+        publicKey = { null },
+        onTunnelChanged = {},
+    )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `tempi - 1 minuto dopo l'accensione, poi ogni 15 minuti, e niente con la VPN spenta`() = runTest {
         val rounds = mutableListOf<Long>()
-        val up = MutableStateFlow(false)
-        val r = Reconfirm(
-            session = AccountSession(Vault("tok"), { "Telefono" }),
-            inAccount = { rounds += testScheduler.currentTime; false },
-            readProfile = { null },
-            saveProfile = {},
-            publicKey = { null },
-            onTunnelChanged = {},
-        )
-        backgroundScope.launch { r.whileUp(up, StandardTestDispatcher(testScheduler)) }
+        val phase = MutableStateFlow(TunnelPhase.Off)
+        val r = counting(rounds) { testScheduler.currentTime }
+        backgroundScope.launch { r.whileWanted(phase, StandardTestDispatcher(testScheduler)) }
 
         // VPN spenta: nessun giro.
         advanceTimeBy(30 * MINUTE)
@@ -335,7 +505,9 @@ class RiconfermaTest {
 
         // Accesa: il primo giro dopo 1 minuto esatto, poi ogni 15.
         val start = testScheduler.currentTime
-        up.value = true
+        phase.value = TunnelPhase.Starting
+        runCurrent()
+        phase.value = TunnelPhase.Up
         runCurrent()
         advanceTimeBy(MINUTE - 1)
         runCurrent()
@@ -349,8 +521,10 @@ class RiconfermaTest {
         runCurrent()
         assertEquals(listOf(start + MINUTE, start + 16 * MINUTE, start + 31 * MINUTE), rounds)
 
-        // Spenta: i giri si fermano.
-        up.value = false
+        // Spenta: i giri si fermano, già da «mi scollego».
+        phase.value = TunnelPhase.Stopping
+        runCurrent()
+        phase.value = TunnelPhase.Off
         runCurrent()
         advanceTimeBy(60 * MINUTE)
         runCurrent()
@@ -358,7 +532,7 @@ class RiconfermaTest {
 
         // Riaccesa: di nuovo 1 minuto, non i 15 del giro di prima.
         val again = testScheduler.currentTime
-        up.value = true
+        phase.value = TunnelPhase.Starting
         runCurrent()
         advanceTimeBy(MINUTE)
         runCurrent()
@@ -368,17 +542,63 @@ class RiconfermaTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `tempi - col tunnel giù i giri continuano e i nuovi tentativi non li fanno ripartire`() = runTest {
+        val rounds = mutableListOf<Long>()
+        val phase = MutableStateFlow(TunnelPhase.Off)
+        val r = counting(rounds) { testScheduler.currentTime }
+        backgroundScope.launch { r.whileWanted(phase, StandardTestDispatcher(testScheduler)) }
+        runCurrent()
+
+        // «Collega» non riesce, poi un nuovo tentativo dopo 30 secondi: Starting, Error, Starting, Error…
+        val start = testScheduler.currentTime
+        phase.value = TunnelPhase.Starting
+        runCurrent()
+        phase.value = TunnelPhase.Error
+        runCurrent()
+        advanceTimeBy(30_000)
+        runCurrent()
+        phase.value = TunnelPhase.Starting
+        runCurrent()
+        phase.value = TunnelPhase.Error
+        runCurrent()
+        advanceTimeBy(30_000)
+        runCurrent()
+        // Il primo giro resta a 1 minuto dalla prima accensione.
+        assertEquals(listOf(start + MINUTE), rounds)
+
+        // Giù per ore (i nuovi tentativi sono finiti): un giro ogni 15 minuti.
+        advanceTimeBy(60 * MINUTE)
+        runCurrent()
+        assertEquals(
+            listOf(start + MINUTE, start + 16 * MINUTE, start + 31 * MINUTE, start + 46 * MINUTE, start + 61 * MINUTE),
+            rounds,
+        )
+
+        // Su, e poi di nuovo giù: stesso ritmo, nessuna ripartenza.
+        phase.value = TunnelPhase.Up
+        runCurrent()
+        phase.value = TunnelPhase.Error
+        runCurrent()
+        advanceTimeBy(15 * MINUTE)
+        runCurrent()
+        assertEquals(start + 76 * MINUTE, rounds.last())
+        assertEquals(6, rounds.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `tempi - un giro con un errore imprevisto non ferma quelli dopo`() = runTest {
         var rounds = 0
         val r = Reconfirm(
             session = AccountSession(Vault("tok"), { "Telefono" }),
+            outsideClient = { null },
             inAccount = { rounds++; throw IllegalStateException("Keystore non disponibile") },
             readProfile = { null },
             saveProfile = {},
             publicKey = { null },
             onTunnelChanged = {},
         )
-        backgroundScope.launch { r.whileUp(MutableStateFlow(true), StandardTestDispatcher(testScheduler)) }
+        backgroundScope.launch { r.whileWanted(MutableStateFlow(TunnelPhase.Up), StandardTestDispatcher(testScheduler)) }
         advanceTimeBy(MINUTE + 1)
         runCurrent()
         assertEquals(1, rounds)

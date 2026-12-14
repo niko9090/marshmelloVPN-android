@@ -8,7 +8,6 @@ import io.github.niko9090.marshmellovpn.core.CleartextPolicy
 import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.Reconfirm
 import io.github.niko9090.marshmellovpn.core.SyncClient
-import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.core.WireGuardKeys
 import io.github.niko9090.marshmellovpn.data.Accounts
 import io.github.niko9090.marshmellovpn.data.Store
@@ -61,11 +60,17 @@ class AppGraph(app: Application) {
     val updates = UpdateManager(app, store, notifications)
 
     /**
-     * La riconferma del profilo (rdpm-sync 1.4.0): con la VPN accesa il telefono chiede di nuovo il suo profilo al server,
-     * 1 minuto dopo l'accensione e poi ogni 15 minuti. Un indirizzo nuovo (dalla plancia del server) rimette su il tunnel.
+     * La riconferma del profilo (rdpm-sync 1.4.0): finché la VPN è voluta (anche col tunnel che non risponde) il telefono
+     * chiede di nuovo il suo profilo al server, 1 minuto dopo l'accensione e poi ogni 15 minuti, sempre dalla rete vera
+     * e mai dal tunnel. Un indirizzo nuovo (dalla plancia del server) rimette su il tunnel.
      */
     val reconfirm = Reconfirm(
         session = session,
+        outsideClient = {
+            networks.internetNetwork()?.let { net ->
+                Reconfirm.outsideClient(store.serverUrl, net.socketFactory) { host -> net.getAllByName(host).toList() }
+            }
+        },
         inAccount = { store.signedIn && !store.needsSignIn },
         readProfile = { store.profile },
         saveProfile = { store.profile = it },
@@ -109,8 +114,9 @@ class AppGraph(app: Application) {
             }
         }
         poller.start(scope)
-        // La riconferma gira solo con la VPN accesa; ogni giro va su Dispatchers.IO, mai sul thread principale.
-        scope.launch { reconfirm.whileUp(tunnel.state.map { it.phase == TunnelPhase.Up }) }
+        // La riconferma gira finché la VPN è voluta (ogni fase tranne spenta e «mi scollego»); ogni giro va su
+        // Dispatchers.IO, mai sul thread principale.
+        scope.launch { reconfirm.whileWanted(tunnel.state.map { it.phase }) }
         // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.
         TunnelManager.setAlwaysOnHandler {
             scope.launch(Dispatchers.IO) {

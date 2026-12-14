@@ -80,6 +80,12 @@ class AccountSession(
         }
     }
 
+    /**
+     * Come [call], ma sempre e solo con [client], anche per il nuovo accesso su 401 (un solo secondo tentativo), e senza
+     * ripiego sull'indirizzo interno. Per la riconferma, che passa dalla rete vera, fuori dal tunnel ([Reconfirm]).
+     */
+    fun <T> callVia(client: SyncClient, call: (client: SyncClient, token: String) -> T): T = callWith(client, call)
+
     private fun <T> callWith(client: SyncClient, call: (client: SyncClient, token: String) -> T): T {
         val token = vault.token() ?: renew(null, client)
         return try {

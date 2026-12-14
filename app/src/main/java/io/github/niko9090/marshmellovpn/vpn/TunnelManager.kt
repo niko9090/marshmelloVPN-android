@@ -931,13 +931,17 @@ class TunnelManager(private val context: Context, private val store: Store, priv
 
     /**
      * La riconferma ([io.github.niko9090.marshmellovpn.core.Reconfirm]) ha salvato un profilo che cambia il tunnel: di
-     * solito un altro indirizzo del telefono, dato dalla plancia del server. Con la VPN spenta non c'è niente da fare:
-     * l'accensione dopo legge il profilo. Con la VPN accesa il tunnel si rimette su col profilo nuovo nello stesso modo
+     * solito un altro indirizzo del telefono, dato dalla plancia del server. Con la VPN spenta l'accensione dopo legge il
+     * profilo; se è giù per un problema e la si vuole accesa, i nuovi tentativi ripartono da capo col profilo nuovo (il
+     * primo dopo 30 secondi, [retryLater]). Con la VPN accesa il tunnel si rimette su col profilo nuovo nello stesso modo
      * (UDP pubblico, di casa o relay) e, se non sale, torna quello di prima (R3). L'indirizzo del server nella sua rete
      * resta quello in uso: se intanto è cambiato anche lui, dopo ci pensa [serverLanChanged] con la sua prova di casa.
      */
     fun profileChanged() {
-        if (!isUp) return
+        if (!isUp) {
+            retryLater()
+            return
+        }
         profileJob?.cancel()
         profileJob = scope.launch {
             var lan = ""

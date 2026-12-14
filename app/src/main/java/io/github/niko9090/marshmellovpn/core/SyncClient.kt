@@ -9,6 +9,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType
@@ -25,6 +27,7 @@ import java.io.InterruptedIOException
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 /**
  * Le chiamate HTTP del contratto rdpm-sync che servono all'app (stessi percorsi, JSON e intestazioni del client Windows).
@@ -73,6 +76,17 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
             // Nessun reindirizzamento: il server non ne usa, e un 307 manderebbe altrove anche il segreto di accesso.
             .followRedirects(false)
             .followSslRedirects(false)
+            .build()
+
+        /**
+         * Come [defaultHttp], ma i socket si aprono con [socketFactory] e i nomi si cercano con [dns]: per esempio quelli
+         * della rete vera (Wi-Fi, dati mobili o cavo), fuori dal tunnel. Nessuna connessione tenuta da parte: la rete può
+         * cambiare fra una chiamata e l'altra.
+         */
+        fun boundHttp(socketFactory: SocketFactory, dns: Dns): OkHttpClient = defaultHttp().newBuilder()
+            .socketFactory(socketFactory)
+            .dns(dns)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .build()
     }
 

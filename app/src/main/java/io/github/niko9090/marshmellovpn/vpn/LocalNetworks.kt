@@ -33,6 +33,7 @@ class LocalNetworks(context: Context) {
     private val links = ConcurrentHashMap<Network, LinkProperties>()
     private val localTransport = ConcurrentHashMap<Network, Boolean>()
     private val internet = ConcurrentHashMap<Network, Boolean>()
+    private val validated = ConcurrentHashMap<Network, Boolean>()
     private val listeners = mutableListOf<() -> Unit>()
     private var registered = false
 
@@ -40,6 +41,7 @@ class LocalNetworks(context: Context) {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val local = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             internet[network] = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            validated[network] = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             if (localTransport.put(network, local) != local) changed()
         }
 
@@ -52,6 +54,7 @@ class LocalNetworks(context: Context) {
             links.remove(network)
             localTransport.remove(network)
             internet.remove(network)
+            validated.remove(network)
             changed()
         }
     }
@@ -116,6 +119,14 @@ class LocalNetworks(context: Context) {
         }
         return emptyList()
     }
+
+    /**
+     * La rete vera per le richieste che non devono entrare nel tunnel (la riconferma del profilo): una con Internet,
+     * prima quelle che Android ha già verificato, poi Wi-Fi e cavo prima dei dati mobili; null se il telefono non ne ha.
+     */
+    fun internetNetwork(): Network? = links.keys.filter { internet[it] == true }
+        .sortedWith(compareByDescending<Network> { validated[it] == true }.thenByDescending { localTransport[it] == true })
+        .firstOrNull()
 
     /** Le ricerche DNS in ordine: le reti con Internet (prima Wi-Fi e cavo, poi i dati mobili), poi il sistema. */
     private fun lookups(): List<(String) -> List<InetAddress>> {
