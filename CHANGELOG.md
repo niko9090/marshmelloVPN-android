@@ -16,9 +16,15 @@
 - Dopo un riavvio dell'app o del telefono i trasferimenti riprendono da dove erano, tranne quelli che avevi messo in
   pausa. Se intanto il file da inviare è cambiato, l'invio si annulla e te lo dice. Se il server non aveva più l'invio
   (scaduto), si ricomincia da capo una volta e te lo dice.
+- Alla fine di un invio il server controlla tutto il file: per un file molto grande ci vogliono minuti, e intanto
+  nell'elenco c'è «Il server controlla il file…». Se la rete cade proprio allora, l'app richiede la fine da sola. Se nel
+  frattempo il server ha finito e il destinatario ha già ritirato il file, l'app non lo rimanda: dice che probabilmente
+  è già arrivato.
 - Un file ricevuto si controlla con la sua impronta: se non torna lo si scarica di nuovo; se non torna neanche la seconda
-  volta, «File arrivato rovinato» e il file resta sul server.
-- Annulla un invio: il server butta via i pezzi. Annulla una ricezione: il file resta sul server, in elenco con
+  volta, «File arrivato rovinato» e il file resta sul server. I file arrivati sul server prima della 1.4.0 non hanno
+  l'impronta: si salvano senza controllo.
+- Annulla un invio: il server butta via i pezzi. Se il file era già pronto per il destinatario non si toglie più, e
+  l'app te lo dice: ora può solo rifiutarlo chi lo riceve. Annulla una ricezione: il file resta sul server, in elenco con
   «Riprova» e «Rifiuta».
 - Serve il server rdpm-sync 1.4.0. Con un server più vecchio il file va come prima, in un'unica richiesta, senza pausa
   né pezzi.

@@ -57,6 +57,11 @@ data class TransferRecord(
     val pausedByUser: Boolean = false,
     /** Invio: già ricominciato da capo una volta perché il server non l'aveva più. */
     val restarted: Boolean = false,
+    /**
+     * Invio: la fine (`complete`) è già stata chiesta al server. Se poi il server non ha più l'invio, quasi sempre l'ha
+     * finito e il destinatario ha già ritirato il file: non si ricomincia, per non mandarlo due volte.
+     */
+    val completing: Boolean = false,
     /** Ricezione: già riscaricato una volta perché l'impronta non tornava. */
     val retried: Boolean = false,
 )
@@ -167,6 +172,8 @@ class TransferEngine(
         @Volatile var phase = TransferPhase.Queued
         @Volatile var note: String? = null
         @Volatile var legacy = false
+        /** Ricezione: è già arrivata una risposta di `content` (con l'impronta o senza, per i file di prima della 1.4.0). */
+        @Volatile var probed = false
         val samples = ArrayDeque<LongArray>()
 
         fun done(): Long = confirmed.get() + inflight.values.sum()
@@ -184,7 +191,7 @@ class TransferEngine(
     /** Ricezione: il file non c'è più sul server. */
     private class FileGone : Exception()
 
-    /** Invio: il server non ha più il caricamento (scaduto). */
+    /** Invio: il server non ha più il caricamento (404 `upload_not_found`: scaduto, annullato o già ritirato). */
     private class UploadGone : Exception()
 
     /** La rotta nuova non c'è: server più vecchio di rdpm-sync 1.4.0. */
@@ -271,8 +278,11 @@ class TransferEngine(
             try {
                 job?.cancelAndJoin()
                 val r = remove(key) ?: return@launch
-                cleanup(r)
-                onEvent(TransferEvent.Cancelled(r))
+                if (cleanup(r)) {
+                    onEvent(TransferEvent.Cancelled(r))
+                } else {
+                    onEvent(TransferEvent.Failed(r, tooLateText(r), final = true))
+                }
             } finally {
                 cancelling.remove(key)
             }
@@ -460,16 +470,27 @@ class TransferEngine(
         onEvent(TransferEvent.Failed(r, FileModel.receiveError(cause), final = false))
     }
 
-    /** Invio: il server butta via il caricamento. Ricezione: via il file a metà. Sempre senza errori. */
-    private suspend fun cleanup(r: TransferRecord) {
+    /**
+     * Invio: il server butta via il caricamento. Ricezione: via il file a metà. Gli errori non contano, tranne uno: falso
+     * se il server risponde 409 `upload_closed`, cioè il file è già pronto per il destinatario e non si toglie più.
+     */
+    private suspend fun cleanup(r: TransferRecord): Boolean {
         if (r.outgoing) {
-            if (r.serverId.isEmpty()) return
-            val me = platform.me() ?: return
-            runCatching { withContext(io) { session.call { c, t -> c.cancelUpload(t, me, r.serverId) } } }
-        } else if (r.savedAt.isEmpty() && r.target.isNotEmpty()) {
-            runCatching { withContext(io) { platform.discardTarget(r) } }
+            if (r.serverId.isEmpty()) return true
+            val me = platform.me() ?: return true
+            val e = runCatching { withContext(io) { session.call { c, t -> c.cancelUpload(t, me, r.serverId) } } }.exceptionOrNull()
+            return !(e is SyncServerException && e.code == UPLOAD_CLOSED)
         }
+        if (r.savedAt.isEmpty() && r.target.isNotEmpty()) runCatching { withContext(io) { platform.discardTarget(r) } }
+        return true
     }
+
+    private fun tooLateText(r: TransferRecord) =
+        "«${r.name}» era già pronto sul server per ${r.peer}: l'invio non si può più annullare, ora solo ${r.peer} può rifiutarlo."
+
+    private fun deliveredText(r: TransferRecord) =
+        "«${r.name}»: il server ha finito l'invio, ma ora non ce l'ha più: probabilmente ${r.peer} l'ha già ricevuto. " +
+            "Se non gli è arrivato, mandalo di nuovo."
 
     // ---------- invio ----------
 
@@ -492,6 +513,13 @@ class TransferEngine(
                     break
                 } catch (e: UploadGone) {
                     val now = record(key) ?: return
+                    if (now.completing) {
+                        // La fine era già stata chiesta e la risposta si è persa: il server l'ha fatta e il destinatario ha
+                        // già ritirato (o rifiutato) il file. Ricominciare lo manderebbe due volte.
+                        remove(key)
+                        onEvent(TransferEvent.Failed(now, deliveredText(now), final = true))
+                        return
+                    }
                     if (now.restarted) throw e
                     onEvent(TransferEvent.Note("Il server non aveva più l'invio di «${now.name}» (forse era scaduto): ricomincio da capo."))
                     val fresh = update(key) { it.copy(serverId = "", parts = "", restarted = true) } ?: return
@@ -530,17 +558,40 @@ class TransferEngine(
             r = record(key) ?: throw CancellationException()
         }
         repeat(3) {
-            sendParts(l, src, record(key) ?: throw CancellationException())
             try {
-                retrying(l) { uploadCall { c, t, me, a -> c.completeUpload(t, me, r.serverId, a) } }
+                sendParts(l, src, record(key) ?: throw CancellationException())
+            } catch (e: SyncServerException) {
+                // Il server ha già chiuso l'invio ai pezzi (un `complete` di prima, la cui risposta si è persa): lo dice la
+                // fine, che risponde 201 se il file è pronto.
+                if (e.code != UPLOAD_CLOSED) throw e
+            }
+            try {
+                complete(key, l)
                 return
             } catch (e: SyncServerException) {
-                if (e.status != 409) throw e
-                // Il server dice che manca qualche pezzo: si chiede quali e si mandano.
+                if (e.code != "parts_missing") throw e
+                // Il server dice che manca qualche pezzo: la fine non c'è stata. Si chiede quali e si mandano.
+                update(key) { it.copy(completing = false) } ?: throw CancellationException()
                 refreshStatus(key, l)
+                l.phase = TransferPhase.Running
+                l.note = null
             }
         }
         throw SyncServerException(409, "parts_missing", "Il server dice che mancano ancora dei pezzi del file: mandalo di nuovo.")
+    }
+
+    /**
+     * La fine dell'invio: il server controlla tutto il file (per uno grande servono minuti). Se la risposta non arriva si
+     * richiede: un `complete` ripetuto aspetta il primo e risponde di nuovo 201.
+     */
+    private suspend fun complete(key: String, l: Live) {
+        val r = update(key) { it.copy(completing = true) } ?: throw CancellationException()
+        retrying(l) {
+            l.phase = TransferPhase.Checking
+            l.note = TransferText.SERVER_CHECK
+            publish(force = true)
+            uploadCall { c, t, me, a -> c.completeUpload(t, me, r.serverId, a) }
+        }
     }
 
     private suspend fun refreshStatus(key: String, l: Live) {
@@ -627,16 +678,22 @@ class TransferEngine(
                     onEvent(TransferEvent.Received(done, where))
                     return
                 }
-                l.phase = TransferPhase.Checking
-                l.note = "Controllo il file…"
-                publish(force = true)
                 r = record(key) ?: return
-                val sha = try {
-                    withContext(io) { target.sha256(r.size) }
-                } catch (e: IOException) {
-                    throw LocalFileException(e)
+                // Un file arrivato sul server prima di rdpm-sync 1.4.0 non ha l'impronta: niente da confrontare, e niente
+                // lettura di tutto il file per calcolarla.
+                var right = true
+                if (r.sha256.isNotEmpty()) {
+                    l.phase = TransferPhase.Checking
+                    l.note = "Controllo il file…"
+                    publish(force = true)
+                    val sha = try {
+                        withContext(io) { target.sha256(r.size) }
+                    } catch (e: IOException) {
+                        throw LocalFileException(e)
+                    }
+                    right = sha.equals(r.sha256, ignoreCase = true)
                 }
-                if (r.sha256.isEmpty() || sha.equals(r.sha256, ignoreCase = true)) {
+                if (right) {
                     val where = try {
                         withContext(io) { target.finish() }
                     } catch (e: IOException) {
@@ -687,15 +744,16 @@ class TransferEngine(
         if (r.size <= 0L) {
             // Un file vuoto: una richiesta sola, per l'impronta e per sapere se il server è nuovo.
             retrying(l) {
-                downloadCall { c, t, me, a -> c.content(t, me, r.serverId, null, a) { info, _ -> rememberSha(key, info) } }
+                downloadCall { c, t, me, a -> c.content(t, me, r.serverId, null, a) { info, _ -> rememberSha(key, l, info) } }
             }
             return
         }
         val missing = (0 until FileParts.count(r.size, r.partSize)).filter { it !in l.parts }
         if (missing.isEmpty()) return
         var rest = missing
-        if (r.sha256.isEmpty()) {
-            // Il primo pezzo da solo: dice se il server è nuovo e porta l'impronta del file.
+        if (r.sha256.isEmpty() && !l.probed) {
+            // Il primo pezzo da solo: dice se il server è nuovo e porta l'impronta del file (se c'è: i file arrivati sul
+            // server prima della 1.4.0 non ce l'hanno, e allora non si chiede più).
             fetchPart(key, l, target, r, missing.first())
             rest = missing.drop(1)
         }
@@ -712,7 +770,8 @@ class TransferEngine(
         }
     }
 
-    private fun rememberSha(key: String, info: ContentInfo) {
+    private fun rememberSha(key: String, l: Live, info: ContentInfo) {
+        l.probed = true
         if (info.fileSha256.isEmpty()) return
         if (record(key)?.sha256?.isNotEmpty() == true) return
         update(key) { it.copy(sha256 = info.fileSha256) }
@@ -725,7 +784,7 @@ class TransferEngine(
                 l.inflight[index] = 0
                 downloadCall { c, t, me, a ->
                     c.content(t, me, r.serverId, offset until offset + length, a) { info, input ->
-                        rememberSha(key, info)
+                        rememberSha(key, l, info)
                         skipFully(input, offset - info.start)
                         val buffer = ByteArray(64 * 1024)
                         var got = 0
@@ -842,7 +901,10 @@ class TransferEngine(
         return abortable { abort -> session.call { c, t -> block(c, t, me, abort) } }
     }
 
-    /** Come [call], per un caricamento già creato: un 404 vuol dire che il server non l'ha più. */
+    /**
+     * Come [call], per un caricamento già creato: un 404 vuol dire che il server non l'ha più (`upload_not_found`; senza
+     * codice, un server tornato vecchio: ricominciando si passa alla rotta di prima).
+     */
     private suspend fun <T> uploadCall(block: (SyncClient, String, String, Abort) -> T): T = try {
         call(block)
     } catch (e: SyncServerException) {
@@ -880,6 +942,7 @@ class TransferEngine(
     }
 
     private companion object {
+        const val UPLOAD_CLOSED = "upload_closed"
         const val PUBLISH_MS = 400L
         const val SPEED_WINDOW_MS = 6_000L
     }
@@ -891,6 +954,7 @@ object TransferText {
     const val PAUSE = "Pausa"
     const val RESUME = "Riprendi"
     const val CANCEL = "Annulla"
+    const val SERVER_CHECK = "Il server controlla il file…"
 
     fun title(v: TransferView): String = if (v.outgoing) "«${v.name}» a ${v.peer}" else "«${v.name}» da ${v.peer}"
 

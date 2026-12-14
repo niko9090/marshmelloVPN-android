@@ -12,6 +12,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -35,8 +36,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
- * I file a pezzi (rdpm-sync 1.4.0) contro un server finto che segue il contratto: invio a pezzi in parallelo, pausa e
- * ripresa (anche dopo un riavvio), file cambiato, server vecchio, Range, impronta sbagliata, 507 e annulla.
+ * I file a pezzi (rdpm-sync 1.4.0) contro un server finto che fa come quello vero (`server/rdpm-sync/VpnFiles.cs`): invio
+ * a pezzi in parallelo, pausa e ripresa (anche dopo un riavvio), file cambiato, server vecchio, Range, impronta sbagliata
+ * o assente, 507, annulla, e una fine (`complete`) lenta o la cui risposta si perde.
  */
 class FileAPezziTest {
     @get:Rule
@@ -47,6 +49,8 @@ class FileAPezziTest {
     private lateinit var platform: TestPlatform
     private val scopes = mutableListOf<CoroutineScope>()
     private val events = LinkedBlockingQueue<TransferEvent>()
+    /** Tutti gli eventi, anche quelli che [next] salta. */
+    private val seen = CopyOnWriteArrayList<TransferEvent>()
 
     @Before
     fun setUp() {
@@ -78,7 +82,7 @@ class FileAPezziTest {
         scopes += scope
         val session = AccountSession(Vault(server.url("/").toString()), { "Telefono" }, iterations = 10)
         return TransferEngine(
-            session, platform, scope, Dispatchers.IO, backoff = { 20L }, downloadPartSize = PART.toLong(), onEvent = { events.add(it) },
+            session, platform, scope, Dispatchers.IO, backoff = { 20L }, downloadPartSize = PART.toLong(), onEvent = { events.add(it); seen.add(it) },
         )
     }
 
@@ -327,6 +331,91 @@ class FileAPezziTest {
         assertTrue(failed.message, failed.message.contains("non esiste più"))
     }
 
+    @Test
+    fun `fine dell'invio - la risposta si perde, si richiama complete e il server risponde di nuovo 201`() {
+        fake.dropComplete = 1
+        val (f, bytes) = file(PART * 3)
+        engine().send("PC-UFFICIO", "foto.jpg", f.path)
+        next<TransferEvent.Sent>()
+        assertTrue(fake.log.count { it == "POST complete" } >= 2)
+        assertEquals(1, fake.log.count { it == "POST uploads" })
+        assertEquals(3, fake.log.count { it.startsWith("PUT ") })
+        assertArrayEquals(bytes, fake.ready.values.single().bytes)
+    }
+
+    @Test
+    fun `fine dell'invio - mentre il server controlla il file l'elenco lo dice`() {
+        fake.holdComplete = true
+        val (f, _) = file(PART * 2)
+        val e = engine()
+        e.send("PC-UFFICIO", "foto.jpg", f.path)
+        assertTrue(fake.held.await(10, TimeUnit.SECONDS))
+        waitUntil(what = "fase di controllo") { e.views.value.singleOrNull()?.phase == TransferPhase.Checking }
+        assertEquals("Il server controlla il file…", TransferText.line(e.views.value.single()))
+        assertTrue(platform.saved.single().completing)
+        fake.release.countDown()
+        next<TransferEvent.Sent>()
+    }
+
+    @Test
+    fun `fine dell'invio - il server non ha più l'invio dopo complete - probabilmente già ricevuto, non si rimanda`() {
+        fake.collectOnComplete = true
+        val (f, _) = file(PART * 2)
+        engine().send("PC-UFFICIO", "foto.jpg", f.path)
+        val failed = events.poll(10, TimeUnit.SECONDS) as TransferEvent.Failed
+        assertTrue(failed.message, failed.message.contains("probabilmente PC-UFFICIO l'ha già ricevuto"))
+        assertTrue(failed.final)
+        assertEquals(1, fake.log.count { it == "POST uploads" })
+        assertEquals(2, fake.log.count { it.startsWith("PUT ") })
+        assertTrue(platform.saved.isEmpty())
+    }
+
+    @Test
+    fun `annulla durante il controllo del server - 409 upload_closed, il file arriva lo stesso e lo si dice`() {
+        fake.holdComplete = true
+        val (f, bytes) = file(PART * 2)
+        val e = engine()
+        val key = e.send("PC-UFFICIO", "foto.jpg", f.path)
+        assertTrue(fake.held.await(10, TimeUnit.SECONDS))
+        val id = platform.saved.single().serverId
+        e.cancel(key)
+        // Il server vero fa aspettare l'annullamento finché il controllo non è finito.
+        waitUntil(what = "annullamento arrivato") { fake.log.contains("DELETE $id") }
+        fake.release.countDown()
+        val failed = events.poll(10, TimeUnit.SECONDS) as TransferEvent.Failed
+        assertTrue(failed.message, failed.message.contains("non si può più annullare"))
+        assertTrue(failed.final)
+        assertArrayEquals(bytes, fake.ready[id]!!.bytes)
+        assertTrue(platform.saved.isEmpty())
+        assertTrue(e.views.value.isEmpty())
+    }
+
+    @Test
+    fun `pezzo arrivato a invio già chiuso - 409 upload_closed, si chiede la fine e basta`() {
+        platform.width = 1
+        val (f, bytes) = file(PART * 4)
+        fake.closeAtPart = 2
+        fake.truth = bytes
+        engine().send("PC-UFFICIO", "foto.jpg", f.path)
+        next<TransferEvent.Sent>()
+        assertEquals(listOf("POST uploads", "PUT 0", "PUT 1", "PUT 2", "POST complete"), fake.log.toList())
+        assertArrayEquals(bytes, fake.ready.values.single().bytes)
+    }
+
+    @Test
+    fun `mancano pezzi alla fine - 409 parts_missing, si chiedono i pezzi e si rimandano`() {
+        platform.width = 1
+        fake.loseParts += 1
+        val (f, bytes) = file(PART * 3)
+        engine().send("PC-UFFICIO", "foto.jpg", f.path)
+        next<TransferEvent.Sent>()
+        assertEquals(
+            listOf("POST uploads", "PUT 0", "PUT 1", "PUT 2", "POST complete", "GET status", "PUT 1", "POST complete"),
+            fake.log.toList(),
+        )
+        assertArrayEquals(bytes, fake.ready.values.single().bytes)
+    }
+
     // ---------- ricezione ----------
 
     private fun incoming(bytes: ByteArray, name: String = "relazione.pdf"): IncomingFile {
@@ -402,6 +491,27 @@ class FileAPezziTest {
     }
 
     @Test
+    fun `ricezione - file arrivato sul server prima della 1-4-0, senza impronta - niente confronto e niente lettura`() {
+        fake.noSha = true
+        val bytes = Random(13).nextBytes(PART * 4 + 9)
+        engine().receive(incoming(bytes))
+        val got = next<TransferEvent.Received>()
+        assertArrayEquals(bytes, File(got.where).readBytes())
+        assertEquals(0, platform.shaReads.get())
+        assertEquals(5, fake.ranges.size)
+        assertFalse(seen.any { it is TransferEvent.Note })
+        assertEquals("POST done", fake.log.last())
+    }
+
+    @Test
+    fun `ricezione - con l'impronta il file si rilegge una volta per controllarlo`() {
+        val bytes = Random(14).nextBytes(PART * 2)
+        engine().receive(incoming(bytes))
+        next<TransferEvent.Received>()
+        assertEquals(1, platform.shaReads.get())
+    }
+
+    @Test
     fun `ricezione - file sparito dal server`() {
         engine().receive(IncomingFile("nessuno", "PC-CASA", "x.bin", 10, null))
         val gone = next<TransferEvent.Gone>()
@@ -466,11 +576,16 @@ class FileAPezziTest {
         assertTrue(FileParts.oldServer(SyncServerException(405, "error", "x")))
         assertFalse(FileParts.oldServer(SyncServerException(404, "not_found", "x")))
         assertFalse(FileParts.oldServer(SyncServerException(404, "recipient_not_found", "x")))
+        assertFalse(FileParts.oldServer(SyncServerException(404, "upload_not_found", "x")))
         assertTrue(FileParts.retryable(SyncUnreachableException("giù")))
         assertTrue(FileParts.retryable(SyncServerException(503, "error", "x")))
         assertTrue(FileParts.retryable(SyncServerException(422, "part_corrupt", "x")))
         assertFalse(FileParts.retryable(SyncServerException(507, "server_full", "x")))
         assertFalse(FileParts.retryable(SyncServerException(400, "part_size", "x")))
+        assertFalse(FileParts.retryable(SyncServerException(400, "part_sha_missing", "x")))
+        assertFalse(FileParts.retryable(SyncServerException(409, "upload_closed", "x")))
+        assertFalse(FileParts.retryable(SyncServerException(409, "parts_missing", "x")))
+        assertFalse(FileParts.retryable(SyncServerException(429, "too_many_files", "x")))
     }
 
     @Test
@@ -508,6 +623,7 @@ class FileAPezziTest {
         @Volatile var width = 4
         @Volatile var stream = false
         @Volatile var saved: List<TransferRecord> = emptyList()
+        val shaReads = AtomicInteger()
 
         override fun me(): String = "Telefono"
         override fun parallel(): Int = width
@@ -528,16 +644,19 @@ class FileAPezziTest {
             val old = record.target.takeIf { it.isNotEmpty() }?.let { File(it) }
             val part = if (old != null && old.isFile) old else File(dir, record.name + ".part")
             val raf = RandomAccessFile(part, "rw")
-            return OpenedTarget(
-                ChannelTarget(raf.channel, raf.channel, onFinish = {
-                    val out = File(dir, record.name)
-                    raf.close()
-                    check(part.renameTo(out))
-                    out.path
-                }, onClose = { raf.close() }),
-                part.path,
-                fresh = part != old,
-            )
+            val inner = ChannelTarget(raf.channel, raf.channel, onFinish = {
+                val out = File(dir, record.name)
+                raf.close()
+                check(part.renameTo(out))
+                out.path
+            }, onClose = { raf.close() })
+            val counted = object : DownloadTarget by inner {
+                override fun sha256(size: Long): String {
+                    shaReads.incrementAndGet()
+                    return inner.sha256(size)
+                }
+            }
+            return OpenedTarget(counted, part.path, fresh = part != old)
         }
 
         override fun discardTarget(record: TransferRecord) {
@@ -545,10 +664,17 @@ class FileAPezziTest {
         }
     }
 
-    /** Il server finto: le rotte dei file di rdpm-sync 1.4.0 (e quelle di prima), con i guasti a richiesta. */
+    /**
+     * Il server finto: le rotte dei file di rdpm-sync 1.4.0 (e quelle di prima) con gli stessi codici e le stesse forme
+     * del server vero, più i guasti a richiesta. Come lì, un invio completato resta una riga «pronta» con lo stesso id,
+     * finché il destinatario non lo ritira.
+     */
     private class FakeFiles : Dispatcher() {
         class Upload(val to: String, val name: String, val size: Long) {
             val parts = ConcurrentHashMap<Int, ByteArray>()
+            @Volatile var ready = false
+            /** Chi chiude (complete o annulla) passa uno alla volta, come `UploadGuard.CloseAsync`. */
+            val closer = Any()
         }
 
         class Ready(val from: String, val to: String, val name: String, val bytes: ByteArray)
@@ -565,9 +691,22 @@ class FileAPezziTest {
         @Volatile var full: String? = null
         @Volatile var unknownRecipient = false
         @Volatile var wrongSha = false
+        /** File arrivato sul server prima della 1.4.0: niente `X-File-Sha256`. */
+        @Volatile var noSha = false
         @Volatile var corruptRounds = 0
         @Volatile var holdPart = -1
         @Volatile var holdRange = -1L
+        /** complete si ferma (il controllo dell'impronta di un file grande) finché la prova non lo lascia andare. */
+        @Volatile var holdComplete = false
+        /** Quante volte complete finisce il lavoro ma chiude la connessione senza rispondere. */
+        @Volatile var dropComplete = 0
+        /** complete finisce, il destinatario ritira subito il file e la risposta si perde. */
+        @Volatile var collectOnComplete = false
+        /** A questo pezzo l'invio risulta già completato (da un complete di prima) con il file [truth]. */
+        @Volatile var closeAtPart = -1
+        @Volatile var truth: ByteArray? = null
+        /** Pezzi che il server «perde» una volta: alla fine mancano. */
+        val loseParts: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         val failOnce: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         val corruptOnce: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         val held = CountDownLatch(1)
@@ -575,6 +714,10 @@ class FileAPezziTest {
 
         private fun json(code: Int, body: String) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
         private fun err(code: Int, error: String, message: String = error) = json(code, """{"error":"$error","message":"$message"}""")
+        private fun uploadNotFound() = err(404, "upload_not_found", "Nessun caricamento con questo identificativo da questo PC.")
+        private fun uploadClosed() = err(409, "upload_closed", "Il caricamento è già finito: il file è pronto per il destinatario.")
+        private fun view(id: String, up: Upload) =
+            """{"id":"$id","from":"Telefono","to":"${up.to}","name":"${up.name}","size":${up.size},"createdUtc":"2026-12-14T10:00:00+00:00"}"""
 
         private fun busy(block: () -> MockResponse): MockResponse {
             val now = inFlight.incrementAndGet()
@@ -585,6 +728,12 @@ class FileAPezziTest {
             } finally {
                 inFlight.decrementAndGet()
             }
+        }
+
+        private fun assemble(up: Upload): ByteArray {
+            val all = Buffer()
+            for (i in 0 until FileParts.count(up.size, PART.toLong())) all.write(up.parts[i]!!)
+            return all.readByteArray()
         }
 
         override fun dispatch(request: RecordedRequest): MockResponse {
@@ -611,11 +760,27 @@ class FileAPezziTest {
                         }
                     }
                 }
+                method == "GET" && rest == listOf("uploads") -> {
+                    log += "GET uploads"
+                    val list = uploads.entries.filter { !it.value.ready }.joinToString(",") { (id, up) ->
+                        """{"id":"$id","to":"${up.to}","name":"${up.name}","size":${up.size},"partSize":$PART,"state":"uploading","received":[${up.parts.keys.sorted().joinToString(",")}]}"""
+                    }
+                    json(200, """{"uploads":[$list]}""")
+                }
                 method == "PUT" && rest.size == 4 && rest[0] == "uploads" && rest[2] == "parts" -> {
+                    val id = rest[1]
                     val n = rest[3].toInt()
                     log += "PUT $n"
-                    val up = uploads[rest[1]] ?: return err(404, "not_found")
+                    val up = uploads[id] ?: return uploadNotFound()
                     val bytes = request.body.readByteArray()
+                    if (up.ready) return uploadClosed()
+                    if (n == closeAtPart) {
+                        // Un complete di prima (la cui risposta si è persa) ha già chiuso l'invio.
+                        up.ready = true
+                        ready[id] = Ready("Telefono", up.to, up.name, truth!!)
+                        return uploadClosed()
+                    }
+                    val sha = request.getHeader("X-Part-Sha256") ?: return err(400, "part_sha_missing")
                     busy {
                         val (_, length) = FileParts.part(n, up.size, PART.toLong())
                         when {
@@ -625,11 +790,11 @@ class FileAPezziTest {
                                 MockResponse().setResponseCode(503)
                             }
                             failOnce.remove(n) -> MockResponse().setResponseCode(503)
-                            corruptOnce.remove(n) -> err(422, "part_corrupt")
-                            FileParts.sha256(bytes) != request.getHeader("X-Part-Sha256") -> err(422, "part_corrupt")
                             bytes.size != length -> err(400, "part_size")
+                            corruptOnce.remove(n) -> err(422, "part_corrupt")
+                            FileParts.sha256(bytes) != sha -> err(422, "part_corrupt")
                             else -> {
-                                up.parts[n] = bytes
+                                if (!loseParts.remove(n)) up.parts[n] = bytes
                                 MockResponse().setResponseCode(204)
                             }
                         }
@@ -637,24 +802,60 @@ class FileAPezziTest {
                 }
                 method == "GET" && rest.size == 2 && rest[0] == "uploads" -> {
                     log += "GET status"
-                    val up = uploads[rest[1]] ?: return err(404, "not_found")
-                    json(200, """{"id":"${rest[1]}","to":"${up.to}","name":"${up.name}","size":${up.size},"partSize":$PART,"received":[${up.parts.keys.sorted().joinToString(",")}]}""")
+                    val up = uploads[rest[1]] ?: return uploadNotFound()
+                    // Per un invio già pronto il server dice che ha tutti i pezzi.
+                    val received = if (up.ready) (0 until FileParts.count(up.size, PART.toLong())).toList() else up.parts.keys.sorted()
+                    val state = if (up.ready) "ready" else "uploading"
+                    json(
+                        200,
+                        """{"id":"${rest[1]}","to":"${up.to}","name":"${up.name}","size":${up.size},"partSize":$PART,""" +
+                            """"parts":${FileParts.count(up.size, PART.toLong())},"state":"$state","createdUtc":"2026-12-14T10:00:00+00:00",""" +
+                            """"received":[${received.joinToString(",")}]}""",
+                    )
                 }
                 method == "POST" && rest.size == 3 && rest[0] == "uploads" && rest[2] == "complete" -> {
+                    val id = rest[1]
                     log += "POST complete"
-                    val up = uploads[rest[1]] ?: return err(404, "not_found")
-                    val missing = (0 until FileParts.count(up.size, PART.toLong())).filter { !up.parts.containsKey(it) }
-                    if (missing.isNotEmpty()) return err(409, "parts_missing")
-                    val all = Buffer()
-                    for (i in 0 until FileParts.count(up.size, PART.toLong())) all.write(up.parts[i]!!)
-                    uploads.remove(rest[1])
-                    ready[rest[1]] = Ready("Telefono", up.to, up.name, all.readByteArray())
-                    json(201, """{"id":"${rest[1]}"}""")
+                    val up = uploads[id] ?: return uploadNotFound()
+                    synchronized(up.closer) {
+                        if (holdComplete) {
+                            held.countDown()
+                            release.await(10, TimeUnit.SECONDS)
+                        }
+                        if (uploads[id] !== up) return uploadNotFound()
+                        if (up.ready) return json(201, view(id, up)) // già completato: stessa risposta
+                        val missing = (0 until FileParts.count(up.size, PART.toLong())).filter { !up.parts.containsKey(it) }
+                        if (missing.isNotEmpty()) {
+                            return json(
+                                409,
+                                """{"error":"parts_missing","message":"Mancano ${missing.size} pezzi: mandali e riprova.","missing":[${missing.joinToString(",")}]}""",
+                            )
+                        }
+                        ready[id] = Ready("Telefono", up.to, up.name, assemble(up))
+                        up.ready = true
+                        if (collectOnComplete) {
+                            // Il destinatario ritira il file (done) prima che chi invia richiami complete.
+                            ready.remove(id)
+                            uploads.remove(id)
+                            return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        }
+                        if (dropComplete > 0) {
+                            dropComplete--
+                            return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                        }
+                        return json(201, view(id, up))
+                    }
                 }
                 method == "DELETE" && rest.size == 2 && rest[0] == "uploads" -> {
-                    log += "DELETE ${rest[1]}"
-                    uploads.remove(rest[1])
-                    MockResponse().setResponseCode(204)
+                    val id = rest[1]
+                    log += "DELETE $id"
+                    val up = uploads[id] ?: return uploadNotFound()
+                    synchronized(up.closer) {
+                        if (uploads[id] !== up) return uploadNotFound()
+                        if (up.ready) return err(409, "upload_closed", "Il file è già pronto per il destinatario: ora lo può solo rifiutare lui.")
+                        uploads.remove(id)
+                        return MockResponse().setResponseCode(204)
+                    }
                 }
                 method == "POST" && rest.isEmpty() -> {
                     log += "POST files"
@@ -682,22 +883,25 @@ class FileAPezziTest {
                             corruptRounds--
                             slice[0] = (slice[0] + 1).toByte()
                         }
-                        val sha = if (wrongSha) "0".repeat(64) else FileParts.sha256(f.bytes)
-                        MockResponse().setResponseCode(if (range != null) 206 else 200)
-                            .setHeader("Content-Range", "bytes $a-$b/${f.bytes.size}")
+                        val r = MockResponse().setResponseCode(if (range != null) 206 else 200)
                             .setHeader("X-File-Name", f.name)
-                            .setHeader("X-File-Sha256", sha)
                             .setBody(Buffer().write(slice))
+                        // Content-Range solo con 206, come ASP.NET; l'impronta manca nei file di prima della 1.4.0.
+                        if (range != null) r.setHeader("Content-Range", "bytes $a-$b/${f.bytes.size}")
+                        if (!noSha) r.setHeader("X-File-Sha256", if (wrongSha) "0".repeat(64) else FileParts.sha256(f.bytes))
+                        r
                     }
                 }
                 method == "POST" && rest.size == 2 && rest[1] == "done" -> {
                     log += "POST done"
                     ready.remove(rest[0]) ?: return err(404, "not_found")
+                    uploads.remove(rest[0])
                     MockResponse().setResponseCode(204)
                 }
                 method == "POST" && rest.size == 2 && rest[1] == "accept" -> {
                     log += "POST accept"
                     val f = ready.remove(rest[0]) ?: return err(404, "not_found")
+                    uploads.remove(rest[0])
                     MockResponse().setResponseCode(200).setBody(Buffer().write(f.bytes))
                 }
                 else -> MockResponse().setResponseCode(404)

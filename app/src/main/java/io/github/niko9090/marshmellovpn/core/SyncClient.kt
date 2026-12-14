@@ -46,12 +46,22 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
      */
     private val transfer: OkHttpClient = http.newBuilder()
         .readTimeout(2, TimeUnit.MINUTES).writeTimeout(2, TimeUnit.MINUTES).build()
+    /**
+     * Per la fine di un invio a pezzi e per il suo annullamento. Alla fine il server legge tutto il file per calcolarne
+     * l'impronta: per un file da decine di GB servono minuti, e un annullamento che arriva intanto aspetta. Nessun limite
+     * alla durata della chiamata; una risposta che non arriva in [FINISH_WAIT_MINUTES] minuti si lascia e si richiede.
+     */
+    internal val finishing: OkHttpClient = http.newBuilder()
+        .callTimeout(0, TimeUnit.SECONDS).readTimeout(FINISH_WAIT_MINUTES, TimeUnit.MINUTES).build()
 
     companion object {
         const val DEVICE_HEADER = "X-Device-Name"
         const val FILE_NAME_HEADER = "X-File-Name"
         const val PART_SHA_HEADER = "X-Part-Sha256"
         const val FILE_SHA_HEADER = "X-File-Sha256"
+
+        /** Quanto si aspetta la risposta di `complete` (e di un annullamento) prima di richiederla: almeno 30 minuti. */
+        const val FINISH_WAIT_MINUTES = 30L
         private val JSON_TYPE: MediaType = "application/json; charset=utf-8".toMediaType()
         private val OCTET: MediaType = "application/octet-stream".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
@@ -255,26 +265,33 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
         }
     }
 
-    /** Manda il pezzo [index] con la sua impronta SHA-256 (`PUT …/uploads/{id}/parts/{n}`, risposta 204). */
+    /**
+     * Manda il pezzo [index] con la sua impronta SHA-256 (`PUT …/uploads/{id}/parts/{n}`, risposta 204). Errori: 422
+     * `part_corrupt` (si rimanda); 400 `part_size`, `part_sha_missing` o `invalid_part`; 404 `upload_not_found`; 409
+     * `upload_closed` se il caricamento si sta chiudendo o è già finito.
+     */
     fun putPart(token: String, device: String, id: String, index: Int, body: RequestBody, sha256: String, abort: Abort? = null) {
         val url = uploads().addPathSegment(id).addPathSegment("parts").addPathSegment(index.toString()).build()
         val req = authorized(url, token).header(DEVICE_HEADER, device).header(PART_SHA_HEADER, sha256).put(body).build()
         send(transfer, req, abort).close()
     }
 
-    /** Cosa ha già il server di un invio non finito (`GET …/uploads/{id}`): per riprendere solo i pezzi mancanti. */
+    /**
+     * Cosa ha già il server di un invio (`GET …/uploads/{id}`): per riprendere solo i pezzi mancanti. Per un invio già
+     * pronto il server dice che ha tutti i pezzi. Un invio che non c'è più (o di un altro dispositivo): 404
+     * `upload_not_found`.
+     */
     fun uploadStatus(token: String, device: String, id: String, abort: Abort? = null): UploadStatus {
         val req = authorized(uploads().addPathSegment(id).build(), token).header(DEVICE_HEADER, device).get().build()
         send(quick, req, abort).use { r -> return parseStatus(r) }
     }
 
-    /** Gli invii non finiti di questo telefono (`GET /v1/vpn/files/uploads`). */
+    /** Gli invii di questo telefono che il server ha ancora (`GET /v1/vpn/files/uploads`, risposta `{"uploads":[…]}`). */
     fun listUploads(token: String, device: String): List<UploadStatus> {
         val req = authorized(uploads().build(), token).header(DEVICE_HEADER, device).get().build()
         send(quick, req).use { r ->
             try {
-                val root = parse(r)
-                val arr = (root as? JsonArray) ?: ((root as? JsonObject)?.get("uploads") as? JsonArray) ?: throw IllegalArgumentException()
+                val arr = parseObject(r)["uploads"] as? JsonArray ?: throw IllegalArgumentException()
                 return arr.map { statusOf(it as JsonObject) }
             } catch (e: SyncServerException) {
                 throw e
@@ -284,20 +301,31 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
         }
     }
 
-    /** Tutti i pezzi ci sono: il file diventa visibile al destinatario (`POST …/uploads/{id}/complete`). */
+    /**
+     * Tutti i pezzi ci sono: il file diventa visibile al destinatario (`POST …/uploads/{id}/complete`, risposta 201). Il
+     * server calcola prima l'impronta di tutto il file, quindi la chiamata può durare minuti (vedi [finishing]). Se la
+     * risposta si perde si richiama: un `complete` ripetuto aspetta il primo e risponde di nuovo 201, anche su un file già
+     * pronto. Mancano pezzi: 409 `parts_missing`; l'invio non c'è più: 404 `upload_not_found`.
+     */
     fun completeUpload(token: String, device: String, id: String, abort: Abort? = null) {
         val url = uploads().addPathSegment(id).addPathSegment("complete").build()
-        send(quick, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build(), abort).close()
+        send(finishing, authorized(url, token).header(DEVICE_HEADER, device).post(ByteArray(0).toRequestBody(null)).build(), abort).close()
     }
 
-    /** Annulla un invio a pezzi: il server cancella quello che ha (`DELETE …/uploads/{id}`). */
+    /**
+     * Annulla un invio a pezzi: il server cancella quello che ha (`DELETE …/uploads/{id}`, risposta 204). Se il file è già
+     * pronto per il destinatario risponde 409 `upload_closed`: ormai lo può solo rifiutare chi lo riceve. Durante il
+     * controllo finale di `complete` aspetta che finisca: per questo ha lo stesso tempo lungo.
+     */
     fun cancelUpload(token: String, device: String, id: String) {
-        send(quick, authorized(uploads().addPathSegment(id).build(), token).header(DEVICE_HEADER, device).delete().build()).close()
+        send(finishing, authorized(uploads().addPathSegment(id).build(), token).header(DEVICE_HEADER, device).delete().build()).close()
     }
 
     /**
      * Scarica il file pronto [id], tutto o solo i byte [range] (`GET /v1/vpn/files/{id}/content` con `Range`). Non
-     * cancella niente sul server. [sink] riceve le intestazioni e il flusso. Un server vecchio risponde 404 senza codice.
+     * cancella niente sul server. [sink] riceve le intestazioni e il flusso. Un server vecchio risponde 404 senza codice;
+     * un file che non c'è più, 404 `not_found`. L'impronta `X-File-Sha256` manca nei file arrivati sul server prima di
+     * rdpm-sync 1.4.0: allora [ContentInfo.fileSha256] è vuota.
      */
     fun content(token: String, device: String, id: String, range: LongRange?, abort: Abort? = null, sink: (ContentInfo, InputStream) -> Unit) {
         val url = base.newBuilder().addPathSegments("v1/vpn/files").addPathSegment(id).addPathSegment("content").build()
