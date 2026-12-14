@@ -1,5 +1,21 @@
 # Novità di marshmelloVPN per Android
 
+## 1.5.0
+
+**Il telefono segue da solo i cambi fatti dal server**
+- Con la VPN accesa il telefono chiede di nuovo il suo profilo al server: 1 minuto dopo l'accensione e poi ogni 15
+  minuti.
+- Se dalla plancia del server gli hanno dato un altro indirizzo, lo prende da solo e rimette su la VPN (un attimo di
+  pausa). Se è cambiato solo il nome, lo salva senza toccare la VPN.
+- Se il server l'aveva tolto dalla rete perché non si collegava da tempo, o qualcuno l'aveva eliminato dalla plancia,
+  il telefono si registra di nuovo da solo, di solito con lo stesso indirizzo di prima. La scheda «Registra di nuovo»
+  sparisce da sola appena è di nuovo nella rete; se la usi, anche lei chiede l'indirizzo di prima.
+- Se il server non risponde o dice di no (per esempio perché la chiave del telefono è passata a un altro account), non
+  cambia niente e riprova al giro dopo. Nel registro la stessa riga non si ripete a ogni giro.
+- I profili `.conf` importati a mano, senza account, non si riconfermano.
+- Per riavere lo stesso indirizzo dopo essere stato tolto serve il server rdpm-sync 1.4.0 o più recente; con un server
+  più vecchio il resto funziona lo stesso, ma l'indirizzo può essere un altro.
+
 ## 1.4.0
 
 **Aggiornamento da lontano: barra, versione confermata e pulsante sulla riga**

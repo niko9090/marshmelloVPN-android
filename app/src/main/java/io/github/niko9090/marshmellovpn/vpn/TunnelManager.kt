@@ -184,6 +184,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     private var pollJob: Job? = null
     private var networkJob: Job? = null
     private var serverLanJob: Job? = null
+    private var profileJob: Job? = null
     private var retryJob: Job? = null
 
     /**
@@ -925,6 +926,45 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             }
             // Un cambio di rete in corso si è fermato vedendo il profilo cambiato: riparte con quello nuovo.
             if (isUp && localKey(networks.current()) != chosenFor) onNetworkChanged()
+        }
+    }
+
+    /**
+     * La riconferma ([io.github.niko9090.marshmellovpn.core.Reconfirm]) ha salvato un profilo che cambia il tunnel: di
+     * solito un altro indirizzo del telefono, dato dalla plancia del server. Con la VPN spenta non c'è niente da fare:
+     * l'accensione dopo legge il profilo. Con la VPN accesa il tunnel si rimette su col profilo nuovo nello stesso modo
+     * (UDP pubblico, di casa o relay) e, se non sale, torna quello di prima (R3). L'indirizzo del server nella sua rete
+     * resta quello in uso: se intanto è cambiato anche lui, dopo ci pensa [serverLanChanged] con la sua prova di casa.
+     */
+    fun profileChanged() {
+        if (!isUp) return
+        profileJob?.cancel()
+        profileJob = scope.launch {
+            var lan = ""
+            mutex.withLock {
+                val old = base ?: return@withLock
+                if (!isUp) return@withLock
+                val profile = store.profile ?: return@withLock
+                val key = store.privateKey() ?: return@withLock
+                if (profile.manual || !profile.isComplete(true)) return@withLock
+                val next = profile.toConfig(key).copy(lanEndpoint = old.lanEndpoint)
+                if (next.validate().isNotEmpty()) return@withLock
+                if (profile.lanEndpoint != old.lanEndpoint) lan = profile.lanEndpoint
+                // Intanto il tunnel è stato riacceso (l'accensione ha già letto il profilo nuovo): niente da fare.
+                if (next == old) return@withLock
+                base = next
+                // L'indirizzo del relay può venire dall'endpoint ([RelayUrl.forProfile]): se cambia, la strada si cerca di nuovo.
+                val url = RelayUrl.forProfile(profile, store.serverUrl)
+                if (url != relayUrl) {
+                    relayUrl = url
+                    relayPath = null
+                }
+                togglesWithoutHandshake = 0
+                log(LinkText.profileChanged(profile.shortAddress))
+                _state.update { if (it.phase == TunnelPhase.Up) it.copy(address = profile.shortAddress) else it }
+                reapply(exitApplied)
+            }
+            if (lan.isNotEmpty() && isUp) serverLanChanged(lan)
         }
     }
 

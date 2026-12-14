@@ -99,6 +99,10 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   accesso automatico; se la password è cambiata (anche dalla pagina web del server) si ferma e la chiede.
 - Se un PC rinomina il telefono, marshmelloVPN prende il nome nuovo da sola; se un PC lo toglie dalla rete, lo dice e
   propone «Registra di nuovo».
+- Con la VPN accesa il telefono riconferma il suo profilo al server (1 minuto dopo l'accensione, poi ogni 15 minuti): se
+  dalla plancia del server gli hanno cambiato indirizzo o nome li prende da solo (con un indirizzo nuovo la VPN si
+  rimette su), e se il server l'aveva tolto dalla rete, anche perché non si collegava da tempo, si registra di nuovo da
+  solo, di solito con lo stesso indirizzo (serve rdpm-sync 1.4.0). I profili `.conf` senza account non si riconfermano.
 
 ## Compilare
 

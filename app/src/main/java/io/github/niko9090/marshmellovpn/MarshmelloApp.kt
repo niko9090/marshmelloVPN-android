@@ -2,10 +2,14 @@ package io.github.niko9090.marshmellovpn
 
 import android.app.Application
 import android.os.Build
+import android.util.Log
 import io.github.niko9090.marshmellovpn.core.AccountSession
 import io.github.niko9090.marshmellovpn.core.CleartextPolicy
 import io.github.niko9090.marshmellovpn.core.DeviceNames
+import io.github.niko9090.marshmellovpn.core.Reconfirm
 import io.github.niko9090.marshmellovpn.core.SyncClient
+import io.github.niko9090.marshmellovpn.core.TunnelPhase
+import io.github.niko9090.marshmellovpn.core.WireGuardKeys
 import io.github.niko9090.marshmellovpn.data.Accounts
 import io.github.niko9090.marshmellovpn.data.Store
 import io.github.niko9090.marshmellovpn.vpn.LocalNetworks
@@ -24,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Tutti i pezzi dell'app, creati una volta per processo. */
@@ -54,6 +59,23 @@ class AppGraph(app: Application) {
     val transfers = Transfers(app, store, session, notifications) { work -> scope.launch(Dispatchers.IO) { work() } }
     val poller = Poller(store, session, tunnel, transfers, waker, notifications)
     val updates = UpdateManager(app, store, notifications)
+
+    /**
+     * La riconferma del profilo (rdpm-sync 1.4.0): con la VPN accesa il telefono chiede di nuovo il suo profilo al server,
+     * 1 minuto dopo l'accensione e poi ogni 15 minuti. Un indirizzo nuovo (dalla plancia del server) rimette su il tunnel.
+     */
+    val reconfirm = Reconfirm(
+        session = session,
+        inAccount = { store.signedIn && !store.needsSignIn },
+        readProfile = { store.profile },
+        saveProfile = { store.profile = it },
+        publicKey = { store.privateKey()?.let { runCatching { WireGuardKeys.publicKeyFromPrivate(it) }.getOrNull() } },
+        onTunnelChanged = { tunnel.profileChanged() },
+        // Il server ha il telefono nell'account: via la scheda «Registra di nuovo», e la plancia si aggiorna.
+        onConfirmed = { poller.phoneRegistered() },
+        // Stessa etichetta delle righe del tunnel nel registro di Android (logcat).
+        log = { line -> runCatching { Log.i("marshmelloVPN", line) } },
+    )
 
     fun signInFixed() {
         store.needsSignIn = false
@@ -87,6 +109,8 @@ class AppGraph(app: Application) {
             }
         }
         poller.start(scope)
+        // La riconferma gira solo con la VPN accesa; ogni giro va su Dispatchers.IO, mai sul thread principale.
+        scope.launch { reconfirm.whileUp(tunnel.state.map { it.phase == TunnelPhase.Up }) }
         // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.
         TunnelManager.setAlwaysOnHandler {
             scope.launch(Dispatchers.IO) {

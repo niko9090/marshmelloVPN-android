@@ -132,6 +132,21 @@ class SyncClientTest {
     }
 
     @Test
+    fun `registrazione del telefono nella VPN - con l'indirizzo di prima, senza «32»`() {
+        val ok = """{"name":"Pixel 8","address":"10.66.0.7/32","serverPublicKey":"$serverKey","endpoint":"vpn.example.com:51820"}"""
+        server.enqueue(json(200, ok))
+        server.enqueue(json(200, ok))
+        server.enqueue(json(200, ok))
+        client.requestVpnDevice("tok", "Pixel 8", "pub-key", "10.66.0.7/32")
+        client.requestVpnDevice("tok", "Pixel 8", "pub-key", "10.66.0.7")
+        client.requestVpnDevice("tok", "Pixel 8", "pub-key", " ")
+        assertEquals("""{"name":"Pixel 8","publicKey":"pub-key","address":"10.66.0.7"}""", server.takeRequest().body.readUtf8())
+        assertEquals("""{"name":"Pixel 8","publicKey":"pub-key","address":"10.66.0.7"}""", server.takeRequest().body.readUtf8())
+        // Vuoto: il campo non si manda (come prima della 1.5.0).
+        assertEquals("""{"name":"Pixel 8","publicKey":"pub-key"}""", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
     fun `risposta VPN incompleta`() {
         server.enqueue(json(200, """{"name":"x","address":"10.66.0.7/32","endpoint":""}"""))
         try {

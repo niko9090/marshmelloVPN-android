@@ -113,11 +113,17 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
     // ---------- dispositivi VPN ----------
 
-    /** Chiede la VPN per questo telefono: manda nome e chiave PUBBLICA; stesso telefono = stessa risposta. */
-    fun requestVpnDevice(token: String, name: String, publicKey: String): VpnGrant {
+    /**
+     * Chiede la VPN per questo telefono: manda nome e chiave PUBBLICA; stesso telefono = stessa risposta.
+     * [address] (facoltativo, senza «/32»): l'indirizzo che il telefono aveva. Il server (rdpm-sync 1.4.0) lo usa solo se
+     * crea una riga nuova e l'indirizzo è libero; un server più vecchio lo ignora.
+     */
+    fun requestVpnDevice(token: String, name: String, publicKey: String, address: String? = null): VpnGrant {
+        val wanted = address?.let { DashboardModel.stripMask(it) }?.takeIf { it.isNotEmpty() }
         val body = buildJsonObject {
             put("name", name)
             put("publicKey", publicKey)
+            if (wanted != null) put("address", wanted)
         }
         send(quick, request("v1/vpn/devices", token).post(body.toString().toRequestBody(JSON_TYPE)).build()).use { r ->
             return try {

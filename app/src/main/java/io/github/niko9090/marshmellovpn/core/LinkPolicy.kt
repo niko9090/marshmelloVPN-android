@@ -253,6 +253,10 @@ object LinkText {
     /** Il server pubblica un altro indirizzo nella sua rete ([ServerLan]): la prova di casa si rifà con quello. */
     fun serverMoved(lanEndpoint: String): String =
         "Il server ha un nuovo indirizzo nella sua rete ($lanEndpoint): scelgo di nuovo il collegamento dall'inizio."
+
+    /** La riconferma ([Reconfirm]) ha salvato un profilo che cambia il tunnel, di solito un altro indirizzo del telefono. */
+    fun profileChanged(address: String): String =
+        "Il profilo della VPN è cambiato sul server (indirizzo $address): rimetto su il tunnel nello stesso modo."
     const val RELAY_SKIPPED = "Le reti del tunnel prenderebbero anche il collegamento via HTTPS e non so l'IPv4 del suo " +
         "server (o del proxy): per questo tentativo niente collegamento via HTTPS."
 

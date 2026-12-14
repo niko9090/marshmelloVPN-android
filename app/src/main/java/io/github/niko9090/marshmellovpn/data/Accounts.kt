@@ -254,7 +254,8 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         var name = profile.deviceName
         val grant = session.call { c, t ->
             name = DeviceNames.freeName(profile.deviceName, c.listDevices(t).map { it.name })
-            c.requestVpnDevice(t, name, keys.publicKey)
+            // L'indirizzo di prima: il server (rdpm-sync 1.4.0) lo ridà se è ancora libero; uno più vecchio lo ignora.
+            c.requestVpnDevice(t, name, keys.publicKey, profile.shortAddress)
         }
         val updated = VpnProfile(deviceName = name).withGrant(grant)
         store.savePrivateKey(keys.privateKey)
