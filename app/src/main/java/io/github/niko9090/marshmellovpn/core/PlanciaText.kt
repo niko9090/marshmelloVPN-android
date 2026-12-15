@@ -30,6 +30,8 @@ data class TunnelSnapshot(
     val usingLan: Boolean = false,
     /** Il profilo applicato passa dal relay (collegamento di riserva via HTTPS). */
     val viaRelay: Boolean = false,
+    /** Il nome del server non si trova ([ServerAddress]): la VPN resta accesa in attesa e riprova. */
+    val serverMissing: Boolean = false,
 )
 
 /** Lo stato della VPN come lo legge l'utente. */
@@ -78,6 +80,18 @@ object PlanciaText {
         VpnState.Scollegamento -> "Mi scollego…"
     }
 
+    /** Titolo e dettagli quando il nome del server non si trova e la VPN aspetta ([TunnelSnapshot.serverMissing]). */
+    const val SERVER_MISSING_TITLE = "Non trovo il server, riprovo"
+    const val SERVER_MISSING = "Non trovo l'indirizzo del server della VPN: resto accesa e riprovo ogni 30 secondi e a ogni cambio di rete."
+
+    /** Il nome del server non si trova e il server non ha ancora risposto: si dice questo invece di «mi collego». */
+    private fun missing(state: VpnState, s: TunnelSnapshot): Boolean =
+        s.phase == TunnelPhase.Up && s.serverMissing && state != VpnState.Collegata
+
+    /** Il titolo per [s]: «non trovo il server, riprovo» quando serve, altrimenti come [title] con «via HTTPS». */
+    fun title(state: VpnState, s: TunnelSnapshot): String =
+        if (missing(state, s)) SERVER_MISSING_TITLE else title(state, s.viaRelay)
+
     /** Il titolo con «via HTTPS» quando il relay è in uso (collegata o mentre si collega). */
     fun title(state: VpnState, viaRelay: Boolean): String = when {
         viaRelay && state == VpnState.Collegata -> "Collegata via HTTPS"
@@ -110,7 +124,7 @@ object PlanciaText {
     }
 
     /** Righe sotto lo stato: cosa sta succedendo e, da collegata, i numeri del tunnel. */
-    fun details(state: VpnState, s: TunnelSnapshot, now: Instant): String = when (state) {
+    fun details(state: VpnState, s: TunnelSnapshot, now: Instant): String = if (missing(state, s)) SERVER_MISSING else when (state) {
         VpnState.Collegata -> connectedDetails(s, now)
         VpnState.Spenta -> "La VPN è spenta: premi «Collega» per accenderla."
         VpnState.NonRaggiungibile -> "Il server della VPN non risponde da un po'" + lastContact(s, now) + ": controlla la connessione a Internet."

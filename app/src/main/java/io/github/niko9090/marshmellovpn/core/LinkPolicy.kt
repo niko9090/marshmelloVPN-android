@@ -367,6 +367,14 @@ object LinkText {
     /** Un cambio di profilo (modo, rete, uscita) non riuscito. */
     fun switchFailed(error: String): String = "Cambio del collegamento non riuscito: $error"
 
+    /** L'indirizzo trovato per il nome del server e da dove viene: «rete», «DNS-over-HTTPS» o «IP salvato». */
+    fun address(host: String, found: FoundAddress): String = "Indirizzo di $host: ${found.ip} (fonte: ${found.source.text})."
+
+    /** Il nome del server non si trova da nessuna parte: la VPN resta accesa. [relay]: intanto si prova via HTTPS. */
+    fun addressMissing(host: String, relay: Boolean): String =
+        "Non trovo l'indirizzo di $host (né dalla rete, né col DNS-over-HTTPS, né salvato): " +
+            (if (relay) "intanto provo via HTTPS" else "la VPN resta accesa in attesa") + "; riprovo ogni 30 s e a ogni cambio di rete."
+
     /** La VPN è caduta da sola. */
     fun lost(text: String, retry: Boolean): String = "La VPN è giù: $text" + if (retry) " Nuovi tentativi fra 30 s, 1, 2 e 5 minuti." else ""
 

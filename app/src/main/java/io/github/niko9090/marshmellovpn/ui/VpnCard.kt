@@ -69,7 +69,7 @@ fun VpnCard(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BouncingMarshmallow(mood, 120.dp, bounceKey = mood, modifier = Modifier.clickable(enabled = !busy, onClick = onToggle))
-            Text(PlanciaText.title(state, snapshot.viaRelay), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = moodTitleColor(mood))
+            Text(PlanciaText.title(state, snapshot), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = moodTitleColor(mood))
             val note = PlanciaText.linkNote(snapshot, relayAlways)
             Text(
                 PlanciaText.details(state, snapshot, now) + if (note.isNotEmpty()) "\n$note" else "",

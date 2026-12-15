@@ -6,8 +6,10 @@ import android.util.Log
 import io.github.niko9090.marshmellovpn.core.AccountSession
 import io.github.niko9090.marshmellovpn.core.CleartextPolicy
 import io.github.niko9090.marshmellovpn.core.DeviceNames
+import io.github.niko9090.marshmellovpn.core.Doh
 import io.github.niko9090.marshmellovpn.core.LogBook
 import io.github.niko9090.marshmellovpn.core.Reconfirm
+import io.github.niko9090.marshmellovpn.core.ServerAddress
 import io.github.niko9090.marshmellovpn.core.SyncClient
 import io.github.niko9090.marshmellovpn.core.WireGuardKeys
 import io.github.niko9090.marshmellovpn.data.Accounts
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.InetAddress
 
 /** Tutti i pezzi dell'app, creati una volta per processo. */
 class AppGraph(app: Application) {
@@ -43,7 +46,16 @@ class AppGraph(app: Application) {
 
     /** Il registro che l'utente può condividere dal menu («Condividi registro»): tunnel, relay e riconferma. */
     val logBook = LogBook(File(app.filesDir, "registro.txt"))
-    val tunnel = TunnelManager(app, store, networks, logBook)
+    /**
+     * L'indirizzo del server della VPN (e del relay, e della riconferma): DNS delle reti vere, poi DNS-over-HTTPS, poi
+     * l'ultimo IP buono salvato. Mai il DNS del tunnel.
+     */
+    val addresses = ServerAddress(
+        network = { host -> networks.ipv4OnRealNetworks(host) },
+        doh = { host -> Doh.lookup(host, networks.dohClient()) },
+        memory = store.addressMemory,
+    )
+    val tunnel = TunnelManager(app, store, networks, addresses, logBook)
     val tailscale = TailscaleBridge(app, store, networks)
 
     /** Perché serve di nuovo l'accesso (null = non serve). */
@@ -74,7 +86,12 @@ class AppGraph(app: Application) {
         session = session,
         outsideClient = {
             networks.internetNetwork()?.let { net ->
-                Reconfirm.outsideClient(store.serverUrl, net.socketFactory) { host -> net.getAllByName(host).toList() }
+                Reconfirm.outsideClient(store.serverUrl, net.socketFactory) { host ->
+                    // Il DNS della rete vera; se non risponde (o filtra il nome) il DNS-over-HTTPS o l'IP salvato.
+                    runCatching { net.getAllByName(host).toList() }.getOrNull().orEmpty().ifEmpty {
+                        addresses.find(host, useNetwork = false)?.let { listOf(InetAddress.getByName(it.ip)) }.orEmpty()
+                    }
+                }
             }
         },
         inAccount = { store.signedIn && !store.needsSignIn },

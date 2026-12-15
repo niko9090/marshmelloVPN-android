@@ -11,10 +11,12 @@ import android.os.Process
 import io.github.niko9090.marshmellovpn.core.IpText
 import io.github.niko9090.marshmellovpn.core.PeerNetwork
 import io.github.niko9090.marshmellovpn.core.PeerProtocol
-import io.github.niko9090.marshmellovpn.core.RelayUrl
+import io.github.niko9090.marshmellovpn.core.ServerAddress
+import okhttp3.OkHttpClient
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** Una rete locale del telefono (Wi-Fi o cavo): indirizzo, lunghezza del prefisso e router. */
 data class LocalNet(val network: Network, val address: String, val prefix: Int, val gateway: String) {
@@ -102,15 +104,9 @@ class LocalNetworks(context: Context) {
     fun addresses(): List<String> = current().map { it.address }
 
     /**
-     * L'IPv4 di [host] (il server del relay), chiesto al DNS delle reti vere del telefono (prima Wi-Fi e cavo, poi i dati
-     * mobili), mai a quello del tunnel: col tunnel che non risponde, o con «tutto il traffico», il DNS del profilo non
-     * arriva. Per ultimo il DNS di sistema. Bloccante: si chiama fuori dal thread principale e fuori dal lucchetto.
-     */
-    fun resolveIpv4(host: String): String? = RelayUrl.firstIpv4(host, lookups())
-
-    /**
-     * Tutti gli indirizzi di [host] dalla prima rete vera che risponde (stesso ordine di [resolveIpv4]), gli IPv4 per
-     * primi; vuoto se nessuna risponde. Per il client del relay, quando il nome non è già risolto. Bloccante.
+     * Tutti gli indirizzi di [host] dalla prima rete vera che risponde (prima Wi-Fi e cavo, poi i dati mobili, per ultimo
+     * il DNS di sistema), gli IPv4 per primi; vuoto se nessuna risponde. Per il client del relay, quando il nome non è già
+     * risolto. Bloccante.
      */
     fun lookupAll(host: String): List<InetAddress> {
         for (lookup in lookups()) {
@@ -127,6 +123,29 @@ class LocalNetworks(context: Context) {
     fun internetNetwork(): Network? = links.keys.filter { internet[it] == true }
         .sortedWith(compareByDescending<Network> { validated[it] == true }.thenByDescending { localTransport[it] == true })
         .firstOrNull()
+
+    /**
+     * Gli IPv4 di [host] dal DNS delle reti vere con Internet (Wi-Fi, cavo, dati mobili), chiesti a tutte insieme, al
+     * massimo [ServerAddress.NETWORK_TIMEOUT_MS]. Mai il DNS del processo: con la VPN su può passare dal tunnel. Per il
+     * nome del server della VPN ([ServerAddress]). Bloccante.
+     */
+    fun ipv4OnRealNetworks(host: String): List<String> {
+        val nets = links.keys.filter { internet[it] == true }.sortedByDescending { localTransport[it] == true }
+        return ServerAddress.firstOf(
+            nets.map { network -> { network.getAllByName(host).filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress } } },
+            ServerAddress.NETWORK_TIMEOUT_MS,
+        )
+    }
+
+    /** Il client per il DNS-over-HTTPS, con le connessioni sulla rete vera ([internetNetwork]); null senza rete. */
+    fun dohClient(): OkHttpClient? = internetNetwork()?.let { dohBase.newBuilder().socketFactory(it.socketFactory).build() }
+
+    private val dohBase: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(DOH_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(DOH_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
 
     /** Le ricerche DNS in ordine: le reti con Internet (prima Wi-Fi e cavo, poi i dati mobili), poi il sistema. */
     private fun lookups(): List<(String) -> List<InetAddress>> {
@@ -149,4 +168,8 @@ class LocalNetworks(context: Context) {
     }.getOrDefault(false)
 
     fun peerNetworks(): List<PeerNetwork> = current().filter { it.gateway.isNotEmpty() }.map { it.toPeerNetwork() }
+
+    private companion object {
+        const val DOH_SECONDS = 3L
+    }
 }

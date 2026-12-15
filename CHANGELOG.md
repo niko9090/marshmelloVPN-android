@@ -1,5 +1,19 @@
 # Novità di marshmelloVPN per Android
 
+## Non pubblicata
+
+- **«Non trovo l'indirizzo del server della VPN» non spegne più la VPN.** Il nome del server lo cercava la libreria
+  WireGuard, col DNS della rete del momento: dove quel DNS non dà il nome (certe reti aziendali lo filtrano, o danno
+  solo i nomi interni) la VPN non si accendeva, e a un cambio di rete o di collegamento si spegneva. Ora il nome lo cerca
+  l'app e alla libreria va solo l'IP, con la stessa regola di Windows:
+  1. il DNS delle reti vere del telefono (Wi-Fi, cavo o dati mobili), mai quello del tunnel;
+  2. se non risponde, il DNS-over-HTTPS di Cloudflare e Google, tutti e due insieme, al massimo 3 secondi;
+  3. se non risponde nemmeno quello, l'ultimo IP buono salvato per quel nome, aggiornato a ogni risposta;
+  4. se non c'è niente, la VPN resta accesa: «Non trovo il server, riprovo», un nuovo tentativo ogni 30 secondi e a ogni
+     cambio di rete, e intanto il collegamento via HTTPS, se c'è.
+  Nel registro una riga dice da dove viene l'indirizzo: «rete», «DNS-over-HTTPS» o «IP salvato». La stessa regola vale
+  per il collegamento via HTTPS e per la riconferma del profilo.
+
 ## 1.7.0
 
 - **I file in arrivo si salvano da soli, senza nessuna domanda** (come su Windows e Linux), direttamente nella cartella

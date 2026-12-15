@@ -15,6 +15,7 @@ import io.github.niko9090.marshmellovpn.core.ExitCheckCause
 import io.github.niko9090.marshmellovpn.core.ExitState
 import io.github.niko9090.marshmellovpn.core.ExitVerdict
 import io.github.niko9090.marshmellovpn.core.ExitWatch
+import io.github.niko9090.marshmellovpn.core.FoundAddress
 import io.github.niko9090.marshmellovpn.core.HomeCheck
 import io.github.niko9090.marshmellovpn.core.HomeProbe
 import io.github.niko9090.marshmellovpn.core.IpText
@@ -30,6 +31,7 @@ import io.github.niko9090.marshmellovpn.core.RelayPath
 import io.github.niko9090.marshmellovpn.core.RelayRoute
 import io.github.niko9090.marshmellovpn.core.RelaySwitch
 import io.github.niko9090.marshmellovpn.core.RelayUrl
+import io.github.niko9090.marshmellovpn.core.ServerAddress
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.core.TunnelPlan
 import io.github.niko9090.marshmellovpn.core.TunnelSnapshot
@@ -85,6 +87,8 @@ class TunnelManager(
     private val context: Context,
     private val store: Store,
     private val networks: LocalNetworks,
+    /** L'indirizzo del server: DNS delle reti vere, DNS-over-HTTPS, IP salvato. La libreria WireGuard riceve solo l'IP. */
+    private val addresses: ServerAddress,
     /** Il registro che l'utente può condividere ([log] ci scrive ogni riga). */
     private val logBook: LogBook? = null,
 ) {
@@ -138,9 +142,27 @@ class TunnelManager(
     /** Il tentativo (il suo [appliedAt]) per cui il registro dice già che non c'è altro da provare. */
     @Volatile private var stuckNoted = -1L
 
-    /** Il DNS delle reti vere del telefono, per i nomi che il client del relay non ha già risolti. */
+    /**
+     * Il nome del server che adesso non si trova ([ServerAddress]): il tunnel è su senza endpoint e aspetta. L'indirizzo
+     * si cerca di nuovo ogni [ServerAddress.RETRY_MS] (da [addressTriedAt]) e a ogni cambio di rete ([poll]).
+     */
+    @Volatile private var waitingFor: String? = null
+    @Volatile private var addressTriedAt = 0L
+
+    /** Il profilo applicato non ha trovato il nome del server (in attesa, o intanto via HTTPS): lo stato lo dice. */
+    @Volatile private var serverMissing = false
+
+    /** L'ultima riga sull'indirizzo del server scritta nel registro: la stessa non si ripete a ogni cambio di modo. */
+    @Volatile private var addressNoted: String? = null
+
+    /**
+     * Il DNS delle reti vere del telefono, per i nomi che il client del relay non ha già risolti; se non risponde, il
+     * DNS-over-HTTPS o l'ultimo IP buono salvato ([ServerAddress]).
+     */
     private val realNetworksDns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> = networks.lookupAll(hostname)
+        override fun lookup(hostname: String): List<InetAddress> = networks.lookupAll(hostname).ifEmpty {
+            addresses.find(hostname, useNetwork = false)?.let { listOf(InetAddress.getByName(it.ip)) }.orEmpty()
+        }
     }
 
     /** La chiave `Relay` non valida già scritta nel registro (una volta sola). */
@@ -281,7 +303,11 @@ class TunnelManager(
     }
 
     init {
-        networks.addListener { onNetworkChanged() }
+        networks.addListener {
+            // Senza indirizzo del server: a ogni cambio di rete si cerca di nuovo subito (al prossimo controllo).
+            if (waitingFor != null) addressTriedAt = 0L
+            onNetworkChanged()
+        }
     }
 
     val isUp: Boolean get() = _state.value.phase == TunnelPhase.Up
@@ -382,7 +408,7 @@ class TunnelManager(
         store.vpnWanted = true
         _state.value = TunnelSnapshot(
             TunnelPhase.Up, profile.shortAddress, startedAt = Instant.now(),
-            usingLan = mode == LinkMode.Lan, viaRelay = mode == LinkMode.Relay,
+            usingLan = mode == LinkMode.Lan, viaRelay = mode == LinkMode.Relay, serverMissing = serverMissing,
         )
         startPolling()
         onProblem(null)
@@ -400,6 +426,8 @@ class TunnelManager(
         }
         stopPolling()
         udpAnswering = false
+        waitingFor = null
+        serverMissing = false
         _state.update { it.copy(phase = TunnelPhase.Stopping) }
         try {
             reconfiguring = true
@@ -525,6 +553,23 @@ class TunnelManager(
         val b = base ?: return "Profilo mancante."
         keptCurrent = false
         var next = requested
+        // Il nome del server per i modi in UDP si cerca qui, una volta per nome in questo giro ([ServerAddress]): la
+        // libreria WireGuard riceve solo l'IP e non usa mai il DNS del processo (la causa di «Non trovo l'indirizzo…»).
+        val found = HashMap<String, FoundAddress?>()
+        fun addressOf(m: LinkMode): FoundAddress? {
+            val host = udpName(b, m) ?: return null
+            if (!found.containsKey(host)) found[host] = addresses.find(host)
+            return found[host]
+        }
+        var missing = false
+        // Il nome non si trova e c'è il relay: intanto si va lì (il relay cerca il suo nome da sé, o passa dal proxy).
+        udpName(b, next)?.let { host ->
+            if (addressOf(next) == null && LinkMode.Relay in order(b)) {
+                noteAddress(LinkText.addressMissing(host, relay = true))
+                missing = true
+                next = LinkMode.Relay
+            }
+        }
         var path: RelayPath? = null
         if (next == LinkMode.Relay) {
             relayTriedAt = System.currentTimeMillis()
@@ -554,11 +599,20 @@ class TunnelManager(
                 null
             }
             val plan = TunnelPlan.build(b, next, exit, route)
+            // In UDP l'endpoint va alla libreria con l'IP; se il nome non si trova da nessuna parte il tunnel sale senza
+            // endpoint e aspetta (niente «VPN spenta»): lo si cerca di nuovo ogni 30 s e a ogni cambio di rete.
+            val name = udpName(b, next)
+            val address = addressOf(next)
+            if (name != null) {
+                noteAddress(if (address != null) LinkText.address(name, address) else LinkText.addressMissing(name, relay = false))
+                if (address == null) missing = true
+            }
+            val ready = ServerAddress.ready(plan, address)
             // Android Auto resta fuori dalla VPN ([VpnBypass]). Il profilo senza esclusioni è già pronto: se Android
             // rifiuta un'app esclusa la VPN sale lo stesso.
             val apps = excludedApps()
-            val plain = parse(plan, emptyList())
-            var config = if (apps.isEmpty()) plain else parse(plan, apps)
+            val plain = parse(ready, emptyList())
+            var config = if (apps.isEmpty()) plain else parse(ready, apps)
             reconfiguring = true
             val previous = if (runCatching { backend.getState(tunnel) == Tunnel.State.UP }.getOrDefault(false)) appliedConfig else null
             if (previous != null) {
@@ -592,6 +646,9 @@ class TunnelManager(
             appliedRelayPath = if (next == LinkMode.Relay) path else null
             appliedConfig = config
             appliedPlan = plan
+            waitingFor = if (name != null && address == null) name else null
+            if (waitingFor != null) addressTriedAt = System.currentTimeMillis()
+            serverMissing = missing
             mode = next
             announced = false
             exitApplied = exit
@@ -599,7 +656,11 @@ class TunnelManager(
             appliedAt = System.currentTimeMillis()
             _exit.value = if (exit) ExitState.InVerifica else ExitState.Spenta
             _state.update {
-                if (it.phase == TunnelPhase.Up) it.copy(usingLan = next == LinkMode.Lan, viaRelay = next == LinkMode.Relay, lastHandshake = null) else it
+                if (it.phase == TunnelPhase.Up) {
+                    it.copy(usingLan = next == LinkMode.Lan, viaRelay = next == LinkMode.Relay, lastHandshake = null, serverMissing = missing)
+                } else {
+                    it
+                }
             }
             log(LinkText.trying(next, relayUrl))
             null
@@ -611,6 +672,17 @@ class TunnelManager(
             if (prepared && !committed) relay.rollback()
             reconfiguring = false
         }
+    }
+
+    /** Il nome del server nell'endpoint del modo [m] in UDP; null col relay o se l'endpoint è già un IP. */
+    private fun udpName(b: WireGuardConfig, m: LinkMode): String? =
+        if (m == LinkMode.Relay) null else ServerAddress.nameIn(VpnEndpointChoice.apply(b, m == LinkMode.Lan).endpoint)
+
+    /** Una riga sull'indirizzo del server, ma non la stessa di prima (non a ogni cambio di modo). */
+    private fun noteAddress(line: String) {
+        if (line == addressNoted) return
+        addressNoted = line
+        log(line)
     }
 
     /** Le app da tenere fuori dalla VPN adesso ([VpnBypass]): solo quelle installate, le altre Android le rifiuta. */
@@ -663,6 +735,8 @@ class TunnelManager(
      */
     private fun lost(reason: String) {
         stopPolling()
+        waitingFor = null
+        serverMissing = false
         base = null
         appliedConfig = null
         appliedPlan = null
@@ -773,6 +847,21 @@ class TunnelManager(
         // relay), provo il prossimo; modo conosciuto ma server zitto da 5 minuti, di nuovo dall'inizio.
         val b = base ?: return
         val now = System.currentTimeMillis()
+        // Il nome del server non si trova e il tunnel aspetta senza endpoint: ogni 30 s (subito dopo un cambio di rete)
+        // lo si cerca di nuovo, fuori dal lucchetto; trovato, il tunnel si rimette su con l'IP.
+        val waiting = waitingFor
+        if (waiting != null && ServerAddress.retryDue(addressTriedAt, now)) {
+            addressTriedAt = now
+            if (addresses.find(waiting) != null) {
+                mutex.withLock {
+                    if (waitingFor == waiting && base != null && isUp && appliedAt == observed) {
+                        togglesWithoutHandshake = 0
+                        reapply(exitApplied, mode)
+                    }
+                }
+            }
+            return
+        }
         val seen = hs != null && hs >= handshakeFloor
         if (seen) {
             togglesWithoutHandshake = 0
@@ -835,9 +924,10 @@ class TunnelManager(
         )
 
     /**
-     * La strada del client del relay ([RelayPath]): il proxy di sistema per l'indirizzo e, col DNS delle reti vere
-     * ([LocalNetworks.resolveIpv4]), l'IPv4 del proxy o, senza proxy, del server. Al massimo 3 s, fuori dal lucchetto e
-     * mai sul thread principale; se non si trova, l'ultimo IPv4 trovato o il nome. Si tiene per il profilo col relay.
+     * La strada del client del relay ([RelayPath]): il proxy di sistema per l'indirizzo e, con la stessa regola del
+     * server ([ServerAddress]: reti vere, DNS-over-HTTPS, IP salvato), l'IPv4 del proxy o, senza proxy, del server. Al
+     * massimo 3 s, fuori dal lucchetto e mai sul thread principale; se non si trova, l'ultimo IPv4 trovato o il nome. Si
+     * tiene per il profilo col relay.
      */
     private suspend fun resolveRelay(): RelayPath? {
         val url = relayUrl ?: return null
@@ -845,7 +935,7 @@ class TunnelManager(
         RelayPath.hostToResolve(url, proxy)?.let { host ->
             val lookup = relayLookups.compute(host) { _, running ->
                 running?.takeIf { it.isActive } ?: scope.async {
-                    runCatching { networks.resolveIpv4(host) }.getOrNull()?.also { relayIps[host] = it }
+                    runCatching { addresses.find(host)?.ip }.getOrNull()?.also { relayIps[host] = it }
                 }
             }
             if (lookup != null) withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { lookup.await() }
@@ -910,6 +1000,7 @@ class TunnelManager(
             }
             val locals = networks.current()
             if (b != null) add(LinkText.keys(publicKeyOf(b), b.peerPublicKey))
+            addressNoted?.let { add(it) }
             add(
                 "Reti locali (Wi-Fi o cavo): ${locals.size}; casa: " + when (home) {
                     HomeCheck.Proven -> "dimostrata"
