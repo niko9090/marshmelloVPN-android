@@ -72,7 +72,7 @@ class FileAPezziTest {
         SyncClient.cleartextRoute = { CleartextRoute.Blocked }
     }
 
-    private class Vault(override val serverUrl: String) : AccountVault {
+    internal class Vault(override val serverUrl: String) : AccountVault {
         @Volatile var tok: String? = "tok"
         override val username = "utente"
         override fun password() = "pw"
@@ -657,7 +657,7 @@ class FileAPezziTest {
 
     // ---------- il telefono e il server finti ----------
 
-    private class TestPlatform(val dir: File) : TransferPlatform {
+    internal class TestPlatform(val dir: File) : TransferPlatform {
         @Volatile var width = 4
         @Volatile var stream = false
         @Volatile var saved: List<TransferRecord> = emptyList()
@@ -707,7 +707,7 @@ class FileAPezziTest {
      * del server vero, più i guasti a richiesta. Come lì, un invio completato resta una riga «pronta» con lo stesso id,
      * finché il destinatario non lo ritira.
      */
-    private class FakeFiles : Dispatcher() {
+    internal class FakeFiles : Dispatcher() {
         class Upload(val to: String, val name: String, val size: Long) {
             val parts = ConcurrentHashMap<Int, ByteArray>()
             @Volatile var ready = false
@@ -756,6 +756,8 @@ class FileAPezziTest {
         @Volatile var expireAfterStart = false
         /** Il server rifiuta la password salvata (cambiata dal web, per esempio). */
         @Volatile var refuseLogin = false
+        /** Quante volte il rifiuto di un file trova il server giù (503). */
+        val rejectDown = AtomicInteger()
         /** Le risposte 401 partono solo quando ne sono pronte tante quante il conto: i pezzi le ricevono insieme. */
         @Volatile var unauthorizedTogether: CountDownLatch? = null
         val unauthorized = AtomicInteger()
@@ -919,6 +921,20 @@ class FileAPezziTest {
                         return MockResponse().setResponseCode(204)
                     }
                 }
+                method == "GET" && rest.isEmpty() -> {
+                    // L'elenco dei file in arrivo per questo telefono, come `GET /v1/vpn/files`.
+                    log += "GET files"
+                    val list = ready.entries.filter { it.value.to == "Telefono" }.joinToString(",") { (id, f) ->
+                        """{"id":"$id","from":"${f.from}","name":"${f.name}","size":${f.bytes.size},"createdUtc":"2026-12-14T10:00:00+00:00"}"""
+                    }
+                    json(200, """{"files":[$list]}""")
+                }
+                method == "POST" && rest.size == 2 && rest[1] == "reject" -> {
+                    if (rejectDown.getAndDecrement() > 0) return MockResponse().setResponseCode(503)
+                    log += "POST reject"
+                    ready.remove(rest[0]) ?: return err(404, "not_found")
+                    MockResponse().setResponseCode(204)
+                }
                 method == "POST" && rest.isEmpty() -> {
                     log += "POST files"
                     val bytes = request.body.readByteArray()
@@ -971,7 +987,7 @@ class FileAPezziTest {
         }
     }
 
-    private companion object {
+    internal companion object {
         const val PART = 1024
     }
 }

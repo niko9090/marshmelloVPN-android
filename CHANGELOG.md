@@ -2,6 +2,15 @@
 
 ## Non pubblicata
 
+- **I file in arrivo si salvano da soli, senza nessuna domanda** (come su Windows e Linux), in Download/marshmelloVPN,
+  senza permessi in più. Alla fine c'è solo la notifica «Ricevuto «nome» da PC», che toccata apre il file (prima apriva
+  l'app «Download»). Via la voce «Chiedi prima di salvare i file in arrivo», con la sua domanda «Accetta»/«Rifiuta».
+  - Un salvataggio che non riesce si riprova da solo: tre volte a un minuto, poi ogni 10 minuti, finché il file è sul
+    server. Prima, dopo tre tentativi, il file aspettava «Riprova». Si ferma solo un file che arriva sempre rovinato.
+  - Con la VPN spenta e l'app chiusa i file arrivano lo stesso: Android sveglia l'app ogni 15 minuti circa e il lavoro
+    resta acceso finché il file è arrivato. Prima arrivavano solo alla riapertura dell'app.
+  - In «Trasferimenti» il pulsante di un file in arrivo è «Rifiuta»: via il file a metà e il server lo butta, così non
+    torna. Prima «Annulla» lo lasciava sul server, fermo, ad aspettare «Riprova». Rifiutare non è mai obbligatorio.
 - **Al lavoro, con una rete che ha gli stessi numeri di quella di casa, il collegamento via HTTPS non aspetta più.**
   L'endpoint di casa restava l'ultimo tentativo solo per via dei numeri uguali, anche quando la prova di casa aveva
   appena detto che lì il server di casa non c'è: ogni giro perdeva 20 secondi, poi 2 minuti, su un indirizzo dove non

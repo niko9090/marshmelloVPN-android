@@ -27,6 +27,11 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="market" />
         </intent>
+        <!-- Aprire un file ricevuto toccando il suo avviso: sapere se c'è un'app che lo apre, altrimenti «Download». -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
         <!-- Scambio automatico con Tailscale: sapere se c'è e mandargli «spegniti» e «riaccenditi». -->
         <package android:name="com.tailscale.ipn" />
         <!-- Android Auto resta fuori dalla VPN (VpnBypass): per escluderlo bisogna sapere se è installato. -->
@@ -106,6 +111,12 @@
             android:name=".work.TransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- I file in arrivo con l'app chiusa e la VPN spenta: Android sveglia l'app ogni 15 minuti circa, con la rete. -->
+        <service
+            android:name=".work.InboxJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
             android:name=".vpn.BootReceiver"

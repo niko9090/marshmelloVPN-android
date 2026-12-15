@@ -163,11 +163,6 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         get() = prefs.getLong(K_TEXTS_SEEN, 0)
         set(value) = prefs.edit().putLong(K_TEXTS_SEEN, value).apply()
 
-    /** «Chiedi prima di salvare i file in arrivo»: spento di base, i file si salvano da soli in Download/marshmelloVPN. */
-    var askBeforeSaving: Boolean
-        get() = prefs.getBoolean(K_ASK_FILES, false)
-        set(value) = prefs.edit().putBoolean(K_ASK_FILES, value).apply()
-
     fun pendingFiles(): List<PendingFile> = readList(K_FILES, PendingFile.serializer())
 
     /** I trasferimenti a pezzi non finiti (invio e ricezione): ripartono dopo un riavvio. */
@@ -246,7 +241,6 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_TEXTS = "arrivo.testi"
         const val K_TEXTS_SEEN = "arrivo.testiVistiFinoA"
         const val K_FILES = "arrivo.file"
-        const val K_ASK_FILES = "arrivo.chiediPrima"
         const val K_TRANSFERS = "file.trasferimenti"
         const val K_PARALLEL = "file.pezziInsieme"
         const val K_UPDATING_TO = "aggiornamento.versione"

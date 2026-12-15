@@ -954,6 +954,11 @@ object TransferText {
     const val PAUSE = "Pausa"
     const val RESUME = "Riprendi"
     const val CANCEL = "Annulla"
+
+    /** Il pulsante di una ricezione in corso: via il file a metà e rifiuto sul server (come su Windows e Linux). */
+    const val REJECT = "Rifiuta"
+
+    fun stopLabel(v: TransferView): String = if (v.outgoing) CANCEL else REJECT
     const val SERVER_CHECK = "Il server controlla il file…"
 
     fun title(v: TransferView): String = if (v.outgoing) "«${v.name}» a ${v.peer}" else "«${v.name}» da ${v.peer}"

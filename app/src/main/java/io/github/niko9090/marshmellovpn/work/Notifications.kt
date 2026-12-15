@@ -9,18 +9,20 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.FileProvider
 import io.github.niko9090.marshmellovpn.MainActivity
 import io.github.niko9090.marshmellovpn.R
 import io.github.niko9090.marshmellovpn.core.FileModel
-import io.github.niko9090.marshmellovpn.core.IncomingFile
 import io.github.niko9090.marshmellovpn.core.TransferText
 import io.github.niko9090.marshmellovpn.core.TransferView
 import io.github.niko9090.marshmellovpn.core.VpnTextMessage
 import io.github.niko9090.marshmellovpn.data.PendingFile
 import io.github.niko9090.marshmellovpn.data.PendingText
+import java.io.File
 
 /** Le notifiche dell'app: file e testi in arrivo, PC che si accendono o si spengono, VPN, aggiornamenti. */
 class Notifications(private val context: Context, private val token: () -> String) {
@@ -79,39 +81,42 @@ class Notifications(private val context: Context, private val token: () -> Strin
         }
     }
 
-    fun incomingFile(f: PendingFile) {
-        val nid = fileId(f.id)
-        val file = IncomingFile(f.id, f.from, f.fileName, f.size, null)
-        post(
-            nid,
-            base(CH_INCOMING)
-                .setContentTitle(FileModel.promptTitle(file))
-                .setContentText(FileModel.promptText(file))
-                .setStyle(NotificationCompat.BigTextStyle().bigText(FileModel.promptText(file)))
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setContentIntent(activity(ACTION_SHOW_FILE, f.id, nid))
-                .addAction(0, "Accetta", activity(ACTION_ACCEPT_FILE, f.id, nid + 1))
-                .addAction(0, "Rifiuta", broadcast(ACTION_REJECT_FILE, f.id, nid + 2)),
-        )
-    }
-
-    /** Un file arrivato e già salvato da solo: toccando la notifica si apre «Download». */
-    fun fileReceived(f: PendingFile, where: String) {
+    /**
+     * L'unico avviso di un file ricevuto (salvato da solo, senza domande): «Ricevuto «nome» da PC». Toccandolo si apre il
+     * file ([open]: l'URI di Download o, prima di Android 10, il file dell'app); se nessuna app lo apre, «Download».
+     */
+    fun fileReceived(f: PendingFile, where: String, open: String) {
         val nid = fileId(f.id)
         val text = FileModel.savedText(where)
-        val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         post(
             nid,
             base(CH_INCOMING)
-                .setContentTitle(FileModel.receivedTitle(f.from))
+                .setContentTitle(FileModel.receivedTitle(f.fileName, f.from))
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setContentIntent(PendingIntent.getActivity(context, nid, downloads, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)),
+                .setContentIntent(PendingIntent.getActivity(context, nid, openIntent(open), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)),
         )
     }
 
-    /** Il salvataggio automatico non è riuscito nemmeno riprovando: il file aspetta, con «Riprova» e «Rifiuta». */
+    /** Il file ricevuto da aprire, con il permesso di leggerlo per l'app che lo apre; altrimenti la cartella «Download». */
+    private fun openIntent(open: String): Intent {
+        val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val uri = when {
+            open.startsWith("content:") -> Uri.parse(open)
+            open.startsWith("/") -> runCatching { FileProvider.getUriForFile(context, "${context.packageName}.files", File(open)) }.getOrNull()
+            else -> null
+        } ?: return downloads
+        val type = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (view.resolveActivity(context.packageManager) != null) view else downloads
+    }
+
+    /**
+     * Il salvataggio non riesce nemmeno riprovando: un avviso, una volta sola. Si riprova comunque da soli (tranne un file
+     * che arriva sempre rovinato); «Riprova» e «Rifiuta» ci sono, ma non servono.
+     */
     fun fileWaiting(f: PendingFile, why: String) {
         val nid = fileId(f.id)
         val text = FileModel.waitingText(f.fileName, why)

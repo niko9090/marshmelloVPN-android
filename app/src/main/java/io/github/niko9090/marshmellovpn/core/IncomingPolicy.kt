@@ -26,21 +26,38 @@ object PollSchedule {
 }
 
 /**
- * I file in arrivo si salvano da soli, senza «Accetta» (come su Windows). Se un salvataggio non riesce si riprova da
- * soli dopo [RETRY_AFTER_MS], al massimo [MAX_ATTEMPTS] volte: poi il file resta in elenco con «Riprova» e «Rifiuta».
+ * I file in arrivo si salvano da soli, senza domande (come su Windows e Linux). Se un salvataggio non riesce si riprova
+ * da soli: i primi [FAST_ATTEMPTS] dopo [RETRY_AFTER_MS], poi ogni [RETRY_SLOW_MS], finché il file è sul server. Non si
+ * aspetta mai l'utente: si ferma solo un file con cui riprovare non serve ([Attempt.final], per esempio sempre rovinato).
  */
 object AutoReceive {
-    const val MAX_ATTEMPTS = 3
+    const val FAST_ATTEMPTS = 3
     const val RETRY_AFTER_MS = 60_000L
+    const val RETRY_SLOW_MS = 10 * 60_000L
 
-    /** Quante volte è già andata male e quando l'ultima. */
-    data class Attempt(val count: Int, val lastFailMs: Long)
+    /** Quante volte è già andata male, quando l'ultima, e se riprovare da soli non serve più. */
+    data class Attempt(val count: Int, val lastFailMs: Long, val final: Boolean = false)
+
+    /** L'attesa dopo [count] tentativi andati male. */
+    fun waitMs(count: Int): Long = if (count < FAST_ATTEMPTS) RETRY_AFTER_MS else RETRY_SLOW_MS
 
     fun shouldTry(previous: Attempt?, nowMs: Long): Boolean =
-        previous == null || (previous.count < MAX_ATTEMPTS && nowMs - previous.lastFailMs >= RETRY_AFTER_MS)
+        previous == null || (!previous.final && nowMs - previous.lastFailMs >= waitMs(previous.count))
 
-    fun failed(previous: Attempt?, nowMs: Long): Attempt = Attempt((previous?.count ?: 0) + 1, nowMs)
+    fun failed(previous: Attempt?, nowMs: Long, final: Boolean = false): Attempt = Attempt((previous?.count ?: 0) + 1, nowMs, final)
 
-    /** Basta tentativi automatici: lo si dice all'utente una volta sola. */
-    fun gaveUp(attempt: Attempt): Boolean = attempt.count >= MAX_ATTEMPTS
+    /** Un avviso (senza domande) una volta sola: al terzo tentativo andato male, o subito se riprovare non serve. */
+    fun tell(attempt: Attempt): Boolean = attempt.final || attempt.count == FAST_ATTEMPTS
+}
+
+/**
+ * Il lavoro in sottofondo dei file in arrivo: Android sveglia l'app ogni [PERIOD_MS] circa, con la rete, anche con l'app
+ * chiusa e la VPN spenta. Il lavoro resta acceso finché qualcosa arriva, al massimo [MAX_RUN_MS] (Android lo ferma
+ * comunque dopo 10 minuti): così l'app non si chiude a metà file.
+ */
+object InboxSchedule {
+    const val PERIOD_MS = 15 * 60_000L
+    const val MAX_RUN_MS = 9 * 60_000L
+
+    fun keepRunning(receiving: Boolean, elapsedMs: Long): Boolean = receiving && elapsedMs < MAX_RUN_MS
 }

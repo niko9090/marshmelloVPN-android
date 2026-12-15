@@ -5,10 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import io.github.niko9090.marshmellovpn.core.AccountSession
-import io.github.niko9090.marshmellovpn.core.AutoReceive
 import io.github.niko9090.marshmellovpn.core.FileModel
+import io.github.niko9090.marshmellovpn.core.Inbox
 import io.github.niko9090.marshmellovpn.core.IncomingFile
 import io.github.niko9090.marshmellovpn.core.OpenedTarget
+import io.github.niko9090.marshmellovpn.core.ReceiveDialogs
+import io.github.niko9090.marshmellovpn.core.ReceiveUi
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.RemoteUpdateEntry
@@ -20,7 +22,6 @@ import io.github.niko9090.marshmellovpn.core.TransferRecord
 import io.github.niko9090.marshmellovpn.core.TransferView
 import io.github.niko9090.marshmellovpn.core.UpdatePhase
 import io.github.niko9090.marshmellovpn.core.UploadSource
-import io.github.niko9090.marshmellovpn.core.SyncServerException
 import io.github.niko9090.marshmellovpn.core.VpnTextMessage
 import io.github.niko9090.marshmellovpn.data.PendingFile
 import io.github.niko9090.marshmellovpn.data.PendingText
@@ -35,15 +36,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * File e testi fra il telefono e i PC, passando dal server: in arrivo (li controlla il [Poller]: ogni 5 secondi con
  * l'app davanti, ogni 30 dietro) e in partenza. I testi arrivano da soli e restano nella chat «Messaggi ricevuti»
- * (come su Windows); anche i file si salvano da soli in Download/marshmelloVPN, senza «Accetta», a meno che l'utente
- * non abbia scelto «Chiedi prima di salvare i file in arrivo». I file viaggiano a pezzi, con pausa e ripresa, nel
- * [TransferEngine]; finché qualcosa viaggia il [TransferService] tiene viva l'app. Le funzioni che chiamano il server
- * sono bloccanti.
+ * (come su Windows); i file si salvano da soli in Download/marshmelloVPN, senza nessuna domanda ([Inbox]), e alla fine
+ * c'è solo l'avviso «Ricevuto «nome» da PC», che toccato apre il file. I file viaggiano a pezzi, con pausa e ripresa,
+ * nel [TransferEngine]; finché qualcosa viaggia il [TransferService] tiene viva l'app, e con l'app chiusa la sveglia
+ * il lavoro in sottofondo ([InboxJob]). Le funzioni che chiamano il server sono bloccanti.
  */
 class Transfers(
     private val context: Context,
@@ -80,7 +80,7 @@ class Transfers(
     private val _textsSeenUpTo = MutableStateFlow(store.textsSeenUpToMs)
     val textsSeenUpTo: StateFlow<Long> = _textsSeenUpTo.asStateFlow()
 
-    /** I file che aspettano una risposta: tutti con «Chiedi prima», altrimenti solo quelli non ancora salvati. */
+    /** I file fermi: non salvati dopo un errore (si riprova da soli; «Riprova» e «Rifiuta» non sono obbligatori). */
     private val _files = MutableStateFlow(store.pendingFiles())
     val files: StateFlow<List<PendingFile>> = _files.asStateFlow()
 
@@ -90,8 +90,33 @@ class Transfers(
 
     private val busy: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    /** I salvataggi automatici andati male, per file: quante volte e quando (vedi [AutoReceive]). */
-    private val attempts = ConcurrentHashMap<String, AutoReceive.Attempt>()
+    /** Gli avvisi della ricezione: la notifica alla fine, l'elenco dei file fermi, le frasi per l'app. Mai domande. */
+    private val receiveUi = object : ReceiveUi {
+        override fun saved(file: IncomingFile, where: String, open: String) = notifications.fileReceived(file.pending(), where, open)
+
+        override fun stuck(file: IncomingFile, why: String) = notifications.fileWaiting(file.pending(), why)
+
+        override fun forget(id: String) = notifications.cancelFile(id)
+
+        override fun say(text: String) {
+            _notices.tryEmit(text)
+        }
+
+        override fun waiting(files: List<IncomingFile>) = updateFiles { files.map { it.pending() } }
+    }
+
+    /** I file in arrivo: si ricevono da soli, senza domande. */
+    private val inbox = Inbox(
+        engine,
+        rejectOnServer = { f ->
+            val me = me() ?: throw IllegalStateException("Serve l'accesso all'account.")
+            session.call { c, t -> c.reject(t, me, f) }
+        },
+        ui = receiveUi,
+        dialogs = ReceiveDialogs.NONE,
+        now = SystemClock::elapsedRealtime,
+        waiting = store.pendingFiles().map { it.incoming() },
+    )
 
     private val _remoteUpdates = MutableStateFlow<Map<String, RemoteUpdateEntry>>(emptyMap())
 
@@ -192,25 +217,12 @@ class Transfers(
                 busy.remove(f.id)
             }
         }
-        val onServer = list.filter { !VpnTextMessage.isTextMessage(it) }.map { PendingFile(it.id, it.from, it.fileName, it.size) }
-        val ids = onServer.map { it.id }.toSet()
-        val before = _files.value.associateBy { it.id }
-        for (old in before.values) if (old.id !in ids) notifications.cancelFile(old.id)
-        attempts.keys.retainAll(ids)
-        if (store.askBeforeSaving) {
-            for (f in onServer) if (f.id !in before) notifications.incomingFile(f)
-            updateFiles { onServer }
-            return
-        }
-        // Senza «Accetta»: in elenco restano solo i file che non sono riuscito a salvare da solo. Gli altri si
-        // ricevono a pezzi nel motore (che riprova da solo finché la rete e il server non tornano).
-        updateFiles { onServer.filter { attempts.containsKey(it.id) && !engine.receiving(it.id) } }
-        val now = SystemClock.elapsedRealtime()
-        for (f in onServer) {
-            if (f.id in busy || engine.receiving(f.id) || !AutoReceive.shouldTry(attempts[f.id], now)) continue
-            engine.receive(IncomingFile(f.id, f.from, f.fileName, f.size, null))
-        }
+        // I file: ognuno si riceve da solo, senza domande.
+        inbox.sync(Inbox.files(all))
     }
+
+    /** Qualcosa sta arrivando adesso (non in pausa): il lavoro in sottofondo aspetta che finisca. */
+    fun receivingNow(): Boolean = engine.views.value.any { !it.outgoing && !it.paused }
 
     /** All'avvio dell'app: riprendono i trasferimenti lasciati a metà e si segue la notifica. */
     fun start() {
@@ -253,59 +265,30 @@ class Transfers(
         }
     }
 
-    /** Com'è finito un trasferimento: messaggi, notifiche ed elenco dei file in arrivo. */
+    /** Com'è finito un trasferimento: le ricezioni le segue [Inbox], qui restano gli invii e le frasi. */
     private fun onEvent(e: TransferEvent) {
+        if (inbox.onEvent(e)) return
         when (e) {
             is TransferEvent.Sent -> {
                 release(e.record)
                 _notices.tryEmit(FileModel.sentText(e.record.peer, e.record.name))
             }
-            is TransferEvent.Received -> {
-                val f = pending(e.record)
-                attempts.remove(f.id)
-                updateFiles { list -> list.filter { it.id != f.id } }
-                notifications.fileReceived(f, e.where)
-                _notices.tryEmit(FileModel.receivedText(f.from, e.where))
-            }
-            is TransferEvent.Gone -> {
-                // Non c'è più sul server (scaduto, o già ritirato): niente da salvare.
-                val id = e.record.serverId
-                attempts.remove(id)
-                updateFiles { list -> list.filter { it.id != id } }
-                notifications.cancelFile(id)
-            }
+            is TransferEvent.Received, is TransferEvent.Gone -> Unit
             is TransferEvent.Failed -> {
-                if (e.record.outgoing) {
-                    release(e.record)
-                    _notices.tryEmit(e.message)
-                    return
-                }
-                // Il file resta sul server: si riprova più tardi da soli, poi lo si lascia all'utente («Riprova»).
-                val f = pending(e.record)
-                val now = SystemClock.elapsedRealtime()
-                val attempt = if (e.final) AutoReceive.Attempt(AutoReceive.MAX_ATTEMPTS, now) else AutoReceive.failed(attempts[f.id], now)
-                attempts[f.id] = attempt
-                updateFiles { list -> if (list.any { it.id == f.id }) list else list + f }
-                if (AutoReceive.gaveUp(attempt)) notifications.fileWaiting(f, e.message)
+                release(e.record)
                 _notices.tryEmit(e.message)
             }
             is TransferEvent.Cancelled -> {
-                if (e.record.outgoing) {
-                    release(e.record)
-                    _notices.tryEmit("Invio di «${e.record.name}» annullato.")
-                    return
-                }
-                // Il file resta sul server, in elenco con «Riprova» e «Rifiuta»: niente nuovi tentativi da soli.
-                val f = pending(e.record)
-                attempts[f.id] = AutoReceive.Attempt(AutoReceive.MAX_ATTEMPTS, SystemClock.elapsedRealtime())
-                updateFiles { list -> if (list.any { it.id == f.id }) list else list + f }
-                _notices.tryEmit("Ricezione di «${f.fileName}» annullata: il file resta sul server.")
+                release(e.record)
+                _notices.tryEmit("Invio di «${e.record.name}» annullato.")
             }
             is TransferEvent.Note -> _notices.tryEmit(e.message)
         }
     }
 
-    private fun pending(r: TransferRecord) = PendingFile(r.serverId, r.peer, r.name, r.size)
+    private fun IncomingFile.pending() = PendingFile(id, from, fileName, size)
+
+    private fun PendingFile.incoming() = IncomingFile(id, from, fileName, size, null)
 
     /** Il permesso di leggere il file inviato non serve più. */
     private fun release(r: TransferRecord) {
@@ -331,35 +314,29 @@ class Transfers(
     fun findText(id: String): PendingText? = _texts.value.firstOrNull { it.id == id }
 
     /**
-     * Accetta un file (o riprova a salvarlo): parte la ricezione a pezzi, che finisce in Download/marshmelloVPN e si
-     * vede in «Trasferimenti». Restituisce il messaggio per l'utente.
+     * «Riprova» su un file fermo (non obbligatorio: si riprova anche da solo): parte subito la ricezione a pezzi, che
+     * finisce in Download/marshmelloVPN e si vede in «Trasferimenti». Restituisce il messaggio per l'utente.
      */
     fun accept(id: String): String {
         me() ?: return "Serve l'accesso all'account per ricevere file."
         val f = findFile(id) ?: return "Il file non è più disponibile sul server."
-        notifications.cancelFile(id)
-        attempts.remove(id)
-        if (!engine.receive(IncomingFile(f.id, f.from, f.fileName, f.size, null))) return "Sto già ricevendo «${f.fileName}»."
+        if (!inbox.retry(f.incoming())) return "Sto già ricevendo «${f.fileName}»."
         return "Ricevo «${f.fileName}»: lo vedi in «Trasferimenti»."
     }
 
+    /**
+     * «Rifiuta» (non obbligatorio): un file fermo si rifiuta sul server; una ricezione in corso si ferma, via il file a
+     * metà, e poi si rifiuta ([Inbox]). Restituisce il messaggio per l'utente.
+     */
     fun reject(id: String): String {
-        val me = me() ?: return "Serve l'accesso all'account."
-        if (engine.receiving(id)) return "Sto ricevendo questo file: per fermarlo usa «Annulla» in «Trasferimenti»."
-        val f = findFile(id)
-        notifications.cancelFile(id)
-        return try {
-            session.call { c, t -> c.reject(t, me, IncomingFile(id, f?.from ?: "", f?.fileName ?: "", f?.size ?: 0, null)) }
-            attempts.remove(id)
-            updateFiles { list -> list.filter { it.id != id } }
-            "File rifiutato."
-        } catch (e: Exception) {
-            if (e is SyncServerException && e.status == 404) {
-                attempts.remove(id)
-                updateFiles { list -> list.filter { it.id != id } }
-                "File rifiutato."
-            } else FileModel.receiveError(e)
+        me() ?: return "Serve l'accesso all'account."
+        val running = engine.views.value.firstOrNull { !it.outgoing && it.serverId == id }
+        if (running != null) {
+            engine.cancel(running.key)
+            return "Rifiuto «${running.name}»."
         }
+        val f = findFile(id)
+        return inbox.reject(f?.incoming() ?: IncomingFile(id, "", "", 0, null))
     }
 
     /** Il testo è stato copiato dalla notifica: la notifica se ne va, il testo resta nella chat. */
@@ -424,12 +401,10 @@ class Transfers(
     /** Dimentica tutto (uscita dall'account). */
     fun clear() {
         _texts.value.forEach { notifications.cancelText(it.id) }
-        _files.value.forEach { notifications.cancelFile(it.id) }
-        attempts.clear()
+        inbox.clear()
         engine.clear()
         // Anche sul disco: i messaggi di un account non devono ricomparire dopo un cambio di account.
         updateTexts { emptyList() }
-        updateFiles { emptyList() }
     }
 
     @Synchronized

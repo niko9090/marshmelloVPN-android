@@ -111,10 +111,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Va aperta la chat «Messaggi ricevuti» (dalla notifica «Testo da …»). */
     var openMessages by mutableStateOf(false)
 
-    /** «Chiedi prima di salvare i file in arrivo» (spento di base: i file si salvano da soli). */
-    var askBeforeSaving by mutableStateOf(store.askBeforeSaving)
-        private set
-
     val username: String get() = store.username
     val serverUrl: String get() = store.serverUrl
     val profile get() = store.profile
@@ -498,13 +494,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun removeText(id: String) = graph.transfers.removeText(id)
 
     fun clearTexts() = graph.transfers.clearTexts()
-
-    fun changeAskBeforeSaving(value: Boolean) {
-        store.askBeforeSaving = value
-        askBeforeSaving = value
-        say(if (value) FileModel.ASK_ON_TEXT else FileModel.ASK_OFF_TEXT)
-        graph.poller.refreshNow()
-    }
 
     // ---------- aggiornamenti ----------
 

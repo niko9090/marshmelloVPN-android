@@ -188,11 +188,6 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text(ReceivedTexts.MENU) }, onClick = { menu = false; showMessages = true })
                             DropdownMenuItem(
-                                text = { Text(FileModel.ASK_MENU) },
-                                trailingIcon = { if (vm.askBeforeSaving) Icon(Icons.Filled.Check, contentDescription = "Attivo") },
-                                onClick = { menu = false; vm.changeAskBeforeSaving(!vm.askBeforeSaving) },
-                            )
-                            DropdownMenuItem(
                                 text = { Text(FileParts.parallelMenu(vm.parallelParts)) },
                                 onClick = { menu = false; dialog = HomeDialog.ParallelParts },
                             )
@@ -294,7 +289,7 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
             // Un file che si sta già ricevendo si vede solo fra i trasferimenti.
             val waiting = files.filter { f -> transfers.none { !it.outgoing && it.serverId == f.id } }
             items(waiting, key = { "f-" + it.id }) { f ->
-                FileCard(f, asking = vm.askBeforeSaving, onAccept = { vm.accept(f.id) }, onReject = { vm.reject(f.id) }, enabled = true)
+                FileCard(f, onRetry = { vm.accept(f.id) }, onReject = { vm.reject(f.id) }, enabled = true)
             }
 
             item {

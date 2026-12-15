@@ -30,7 +30,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.niko9090.marshmellovpn.core.DashboardRow
 import io.github.niko9090.marshmellovpn.core.FileModel
-import io.github.niko9090.marshmellovpn.core.IncomingFile
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.RemoteUpdateEntry
 import io.github.niko9090.marshmellovpn.core.TransferPhase
@@ -95,22 +94,18 @@ fun PcRow(
 }
 
 /**
- * Un file che aspetta una risposta. Con «Chiedi prima di salvare» ([asking]) è la domanda «Accetta» o «Rifiuta»;
- * altrimenti è un file che non sono riuscito a salvare da solo: «Riprova» o «Rifiuta».
+ * Un file che non sono riuscito a salvare da solo: si riprova da solo, senza domande. «Riprova» (subito) e «Rifiuta» ci
+ * sono, ma non servono.
  */
 @Composable
-fun FileCard(f: PendingFile, asking: Boolean, onAccept: () -> Unit, onReject: () -> Unit, enabled: Boolean) {
-    val file = IncomingFile(f.id, f.from, f.fileName, f.size, null)
+fun FileCard(f: PendingFile, onRetry: () -> Unit, onReject: () -> Unit, enabled: Boolean) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Column(Modifier.padding(14.dp)) {
-            Text(if (asking) FileModel.promptTitle(file) else FileModel.waitingTitle(f.from), style = MaterialTheme.typography.titleSmall)
-            Text(
-                if (asking) FileModel.promptText(file) else "«${f.fileName}» (${FileModel.formatSize(f.size)}): non sono ancora riuscito a salvarlo.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Text(FileModel.waitingTitle(f.from), style = MaterialTheme.typography.titleSmall)
+            Text(FileModel.waitingCardText(f.fileName, f.size), style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onReject, enabled = enabled) { Text("Rifiuta") }
-                TextButton(onClick = onAccept, enabled = enabled) { Text(if (asking) "Accetta" else "Riprova") }
+                TextButton(onClick = onRetry, enabled = enabled) { Text("Riprova") }
             }
         }
     }
@@ -118,7 +113,7 @@ fun FileCard(f: PendingFile, asking: Boolean, onAccept: () -> Unit, onReject: ()
 
 /**
  * Un trasferimento dell'elenco «Trasferimenti»: nome, a chi o da chi, barra, velocità e tempo che manca, con Pausa (o
- * Riprendi) e Annulla.
+ * Riprendi) e Annulla (per una ricezione «Rifiuta»: via il file a metà e rifiuto sul server).
  */
 @Composable
 fun TransferRow(t: TransferView, onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit) {
@@ -142,7 +137,7 @@ fun TransferRow(t: TransferView, onPause: () -> Unit, onResume: () -> Unit, onCa
                     if (t.paused) TextButton(onClick = onResume) { Text(TransferText.RESUME) }
                     else TextButton(onClick = onPause) { Text(TransferText.PAUSE) }
                 }
-                TextButton(onClick = onCancel) { Text(TransferText.CANCEL) }
+                TextButton(onClick = onCancel) { Text(TransferText.stopLabel(t)) }
             }
         }
     }

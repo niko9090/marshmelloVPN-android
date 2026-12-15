@@ -109,29 +109,31 @@ object FileModel {
         }
     }
 
-    fun promptTitle(f: IncomingFile): String = "File da ${f.from}"
-
-    fun promptText(f: IncomingFile): String = "${f.from} vuole inviarti il file «${f.fileName}» (${formatSize(f.size)})."
-
     fun sentText(to: String, fileName: String): String = "«$fileName» inviato a $to."
 
     fun sentManyText(to: String, count: Int): String = "$count file inviati a $to."
 
-    fun savedText(where: String): String = "File salvato in $where"
+    /** Il testo dell'unico avviso di un file ricevuto: dove sta, e che toccando si apre. */
+    fun savedText(where: String): String = "Salvato in $where. Tocca per aprirlo."
 
-    /** Un file arrivato e salvato da solo, senza «Accetta». */
-    fun receivedTitle(from: String): String = "File ricevuto da $from"
+    /** Un file arrivato e salvato da solo, senza domande (come su Windows e Linux). */
+    fun receivedTitle(fileName: String, from: String): String = "Ricevuto «$fileName» da $from"
 
     fun receivedText(from: String, where: String): String = "File ricevuto da $from: salvato in $where"
 
-    /** Il salvataggio automatico non è riuscito: il file resta sul server e in elenco, con «Riprova» e «Rifiuta». */
+    /** Il salvataggio non è riuscito: il file resta sul server e in elenco; «Riprova» e «Rifiuta» ci sono, ma non servono. */
     fun waitingTitle(from: String): String = "File da $from non ancora salvato"
 
     fun waitingText(fileName: String, why: String): String = "«$fileName»: $why"
 
-    const val ASK_MENU = "Chiedi prima di salvare i file in arrivo"
-    const val ASK_ON_TEXT = "Da adesso chiedo prima di salvare i file in arrivo."
-    const val ASK_OFF_TEXT = "I file in arrivo si salvano da soli in Download/marshmelloVPN."
+    /** Un file fermo nell'elenco: si riprova da solo, a meno che riprovare non serva ([AutoReceive.Attempt.final]). */
+    fun waitingCardText(fileName: String, size: Long): String =
+        "«$fileName» (${formatSize(size)}): non sono ancora riuscito a salvarlo. Riprovo da solo."
+
+    fun rejectedText(fileName: String): String = "«$fileName» rifiutato."
+
+    fun rejectLaterText(fileName: String): String =
+        "«$fileName» rifiutato: il server non risponde, glielo ridico al prossimo giro. Intanto non lo ricevo."
 
     fun sendError(e: Throwable): String = when {
         e is CleartextBlockedException -> "File non inviato. " + CleartextPolicy.BLOCKED_TEXT

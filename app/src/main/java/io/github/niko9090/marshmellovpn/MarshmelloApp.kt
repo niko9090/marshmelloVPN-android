@@ -16,6 +16,7 @@ import io.github.niko9090.marshmellovpn.vpn.LocalNetworks
 import io.github.niko9090.marshmellovpn.vpn.TailscaleBridge
 import io.github.niko9090.marshmellovpn.vpn.TunnelManager
 import io.github.niko9090.marshmellovpn.vpn.Waker
+import io.github.niko9090.marshmellovpn.work.InboxJob
 import io.github.niko9090.marshmellovpn.work.Notifications
 import io.github.niko9090.marshmellovpn.work.Poller
 import io.github.niko9090.marshmellovpn.work.Transfers
@@ -151,5 +152,7 @@ class MarshmelloApp : Application() {
         super.onCreate()
         graph = AppGraph(this)
         graph.start()
+        // I file in arrivo anche con l'app chiusa e la VPN spenta: Android sveglia l'app ogni 15 minuti circa.
+        InboxJob.schedule(this)
     }
 }

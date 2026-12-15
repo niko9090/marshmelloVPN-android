@@ -2,4 +2,6 @@
 <paths>
     <!-- File .rdp temporanei per aprire il desktop remoto. -->
     <cache-path name="rdp" path="rdp/" />
+    <!-- Prima di Android 10 i file ricevuti stanno nella cartella Download dell'app: si aprono dal loro avviso. -->
+    <external-files-path name="ricevuti" path="Download/" />
 </paths>

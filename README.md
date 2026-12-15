@@ -89,16 +89,21 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   account), **Avvisami quando si accende o si spegne**.
 
 **File e testi**
-- Da qualsiasi app: «Condividi» → marshmelloVPN → scegli il PC. I file arrivano sul PC da accettare, i testi con
-  «Copia negli appunti».
-- In arrivo: «File da …» con «Accetta»/«Rifiuta» (i file finiscono in Download/marshmelloVPN); i testi arrivano da
-  soli, con la notifica «Testo da …» e la finestra con «Copia negli appunti».
+- Da qualsiasi app: «Condividi» → marshmelloVPN → scegli il PC. I file arrivano sul PC da soli (con RdpManager
+  recente), i testi con «Copia negli appunti».
+- In arrivo: i file si salvano da soli in Download/marshmelloVPN, **senza nessuna domanda**, appena sono pronti sul
+  server; alla fine c'è solo la notifica «Ricevuto «nome» da PC», che toccata apre il file (o «Download», se nessuna
+  app lo apre). Se il salvataggio non riesce si riprova da soli (tre volte a un minuto, poi ogni 10 minuti); il file
+  resta in plancia con «Riprova» e «Rifiuta», che si possono usare ma non servono. I testi arrivano da soli, con la
+  notifica «Testo da …» e la finestra con «Copia negli appunti».
 - I file viaggiano a pezzi da 8 MB, 4 alla volta (da 1 a 8 nel menu «Pezzi insieme per i file»), senza limite di
   grandezza: conta solo lo spazio libero sul server. L'elenco «Trasferimenti» nella plancia mostra barra, velocità e
-  tempo che manca, con **Pausa**, **Riprendi** e **Annulla**; a schermo spento lo stesso fa la notifica. Dopo un
+  tempo che manca, con **Pausa**, **Riprendi** e **Annulla** (per un file in arrivo **Rifiuta**: via il file a metà, e
+  il server lo butta); a schermo spento lo stesso fa la notifica. Dopo un
   riavvio riprendono da dove erano. Serve rdpm-sync 1.4.0: con un server più vecchio un file va in un'unica richiesta.
-- File e testi in arrivo si controllano mentre la VPN è accesa o l'app è aperta (ogni 30 secondi con l'app davanti).
-  Con la VPN spenta e l'app chiusa arrivano quando riapri l'app.
+- File e testi in arrivo si controllano ogni 5 secondi con l'app davanti e ogni 30 con la VPN accesa, anche ad app
+  chiusa. Con la VPN spenta e l'app chiusa Android sveglia marshmelloVPN ogni 15 minuti circa (con la rete), e i file
+  nuovi arrivano lo stesso.
 
 **Accensione dei PC (Wake-on-LAN)**
 - marshmelloVPN chiede ai PC accesi con la VPN i loro indirizzi fisici e le reti; per accendere un PC spento manda i

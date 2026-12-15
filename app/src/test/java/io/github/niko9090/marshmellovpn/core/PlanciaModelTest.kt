@@ -160,9 +160,8 @@ class PlanciaModelTest {
         assertEquals("1,5 KB", FileModel.formatSize(1536))
         assertEquals("2 MB", FileModel.formatSize(2L * 1024 * 1024))
         assertEquals("1,25 GB", FileModel.formatSize(1342177280L))
-        val f = IncomingFile("id", "Fisso", "foto.jpg", 2048, null)
-        assertEquals("File da Fisso", FileModel.promptTitle(f))
-        assertEquals("Fisso vuole inviarti il file «foto.jpg» (2 KB).", FileModel.promptText(f))
+        // Niente più «vuole inviarti»: il file si salva da solo, e in elenco resta solo se non ci sono riuscito.
+        assertEquals("«foto.jpg» (2 KB): non sono ancora riuscito a salvarlo. Riprovo da solo.", FileModel.waitingCardText("foto.jpg", 2048))
         assertEquals("«foto.jpg» inviato a Fisso.", FileModel.sentText("Fisso", "foto.jpg"))
         assertEquals("a_b_c.txt", FileModel.safeLocalName("a/b\\c.txt"))
         assertEquals("file", FileModel.safeLocalName("..."))
