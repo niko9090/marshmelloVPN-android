@@ -97,6 +97,16 @@ class MessaggiRicevutiTest {
     }
 
     @Test
+    fun `file ricevuti - direttamente in Download, la radice`() {
+        // Come ha chiesto l'utente: niente più Download/marshmelloVPN per i file nuovi.
+        // Il nome di Environment.DIRECTORY_DOWNLOADS (nelle prove JVM Android non c'è).
+        assertEquals("Download", ReceiveFolder.DOWNLOADS)
+        assertEquals("Download/", ReceiveFolder.RELATIVE_PATH)
+        assertEquals("Download/relazione.pdf", ReceiveFolder.where("relazione.pdf"))
+        assertFalse(ReceiveFolder.RELATIVE_PATH.contains("marshmelloVPN"))
+    }
+
+    @Test
     fun `lavoro in sottofondo - acceso finché qualcosa arriva, al massimo nove minuti`() {
         assertTrue(InboxSchedule.keepRunning(receiving = true, elapsedMs = 0))
         assertFalse(InboxSchedule.keepRunning(receiving = false, elapsedMs = 0))
@@ -110,12 +120,12 @@ class MessaggiRicevutiTest {
         assertEquals("«foto.jpg» inviato a PC-FISSO.", FileModel.sentText("PC-FISSO", "foto.jpg"))
         assertEquals("3 file inviati a PC-FISSO.", FileModel.sentManyText("PC-FISSO", 3))
         assertEquals("Ricevuto «foto.jpg» da PC-FISSO", FileModel.receivedTitle("foto.jpg", "PC-FISSO"))
-        assertEquals("Salvato in Download/marshmelloVPN/foto.jpg. Tocca per aprirlo.", FileModel.savedText("Download/marshmelloVPN/foto.jpg"))
+        assertEquals("Salvato in Download/foto.jpg. Tocca per aprirlo.", FileModel.savedText(ReceiveFolder.where("foto.jpg")))
         assertEquals("«foto.jpg» rifiutato.", FileModel.rejectedText("foto.jpg"))
         assertEquals("Rifiuta", TransferText.REJECT)
         assertEquals(
-            "File ricevuto da PC-FISSO: salvato in Download/marshmelloVPN/foto.jpg",
-            FileModel.receivedText("PC-FISSO", "Download/marshmelloVPN/foto.jpg"),
+            "File ricevuto da PC-FISSO: salvato in Download/foto.jpg",
+            FileModel.receivedText("PC-FISSO", ReceiveFolder.where("foto.jpg")),
         )
         assertEquals("File da PC-FISSO non ancora salvato", FileModel.waitingTitle("PC-FISSO"))
         assertEquals("«foto.jpg»: Il server non risponde.", FileModel.waitingText("foto.jpg", "Il server non risponde."))

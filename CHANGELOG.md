@@ -2,8 +2,9 @@
 
 ## Non pubblicata
 
-- **I file in arrivo si salvano da soli, senza nessuna domanda** (come su Windows e Linux), in Download/marshmelloVPN,
-  senza permessi in più. Alla fine c'è solo la notifica «Ricevuto «nome» da PC», che toccata apre il file (prima apriva
+- **I file in arrivo si salvano da soli, senza nessuna domanda** (come su Windows e Linux), direttamente nella cartella
+  Download (prima in Download/marshmelloVPN: quelli già ricevuti restano lì), senza permessi in più. Prima di Android 10
+  restano nella cartella Download dell'app: quella pubblica vorrebbe un permesso chiesto con una finestra. Alla fine c'è solo la notifica «Ricevuto «nome» da PC», che toccata apre il file (prima apriva
   l'app «Download»). Via la voce «Chiedi prima di salvare i file in arrivo», con la sua domanda «Accetta»/«Rifiuta».
   - Un salvataggio che non riesce si riprova da solo: tre volte a un minuto, poi ogni 10 minuti, finché il file è sul
     server. Prima, dopo tre tentativi, il file aspettava «Riprova». Si ferma solo un file che arriva sempre rovinato.

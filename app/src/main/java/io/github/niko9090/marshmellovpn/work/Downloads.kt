@@ -14,6 +14,7 @@ import io.github.niko9090.marshmellovpn.core.ChannelSource
 import io.github.niko9090.marshmellovpn.core.ChannelTarget
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.OpenedTarget
+import io.github.niko9090.marshmellovpn.core.ReceiveFolder
 import io.github.niko9090.marshmellovpn.core.StreamSource
 import io.github.niko9090.marshmellovpn.core.TransferRecord
 import io.github.niko9090.marshmellovpn.core.UploadSource
@@ -26,14 +27,14 @@ import java.io.RandomAccessFile
 
 /** Dove finiscono i file ricevuti e come si leggono quelli da inviare. */
 object Downloads {
-    const val FOLDER = "marshmelloVPN"
-
     // ---------- file in arrivo ----------
 
     /**
      * Apre il file in arrivo per [record], o ne crea uno nuovo se non c'è ancora (o è sparito). Da Android 10 è un file
-     * di Download/marshmelloVPN «in sospeso» (gli altri non lo vedono finché non è finito, e il nome lo sceglie Android
-     * con le sue regole per i doppioni); prima è «<nome>.part» nella cartella Download dell'app, rinominato alla fine.
+     * direttamente in Download ([ReceiveFolder]), «in sospeso»: gli altri non lo vedono finché non è finito, e il nome lo
+     * sceglie Android con le sue regole per i doppioni. Prima di Android 10 la cartella Download pubblica vuole il
+     * permesso di scrivere nella memoria, che va chiesto con una finestra: il file è «<nome>.part» nella cartella
+     * Download dell'app, rinominato alla fine. Un file a metà riprende dove era (anche in Download/marshmelloVPN).
      */
     fun openTarget(context: Context, record: TransferRecord): OpenedTarget =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) openMediaStore(context, record) else openAppFolder(context, record)
@@ -61,7 +62,7 @@ object Downloads {
         val name = FileModel.safeLocalName(record.name)
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER)
+            put(MediaStore.Downloads.RELATIVE_PATH, ReceiveFolder.RELATIVE_PATH)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("Non riesco a creare il file in Download.")
@@ -83,14 +84,14 @@ object Downloads {
             onFinish = {
                 val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 if (resolver.update(uri, done, null, null) < 1) throw IOException("Non riesco a finire il file in Download.")
-                "Download/$FOLDER/" + (displayName(context, uri) ?: "")
+                ReceiveFolder.where(displayName(context, uri) ?: "")
             },
             onClose = { runCatching { pfd.close() } },
         )
     }
 
     private fun appFolder(context: Context): File {
-        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "Download"), FOLDER)
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, ReceiveFolder.DOWNLOADS)
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Non riesco a creare la cartella dei file ricevuti.")
         return dir
     }

@@ -51,6 +51,20 @@ object AutoReceive {
 }
 
 /**
+ * Dove vanno i file ricevuti: direttamente in Download, la cartella pubblica (`Environment.DIRECTORY_DOWNLOADS`), con
+ * MediaStore.Downloads da Android 10, senza permessi. Quelli ricevuti prima restano in Download/marshmelloVPN.
+ */
+object ReceiveFolder {
+    const val DOWNLOADS = "Download"
+
+    /** Il `RELATIVE_PATH` di MediaStore. */
+    const val RELATIVE_PATH = "$DOWNLOADS/"
+
+    /** Dove sta il file, in parole: «Download/nome». */
+    fun where(displayName: String): String = RELATIVE_PATH + displayName
+}
+
+/**
  * Il lavoro in sottofondo dei file in arrivo: Android sveglia l'app ogni [PERIOD_MS] circa, con la rete, anche con l'app
  * chiusa e la VPN spenta. Il lavoro resta acceso finché qualcosa arriva, al massimo [MAX_RUN_MS] (Android lo ferma
  * comunque dopo 10 minuti): così l'app non si chiude a metà file.

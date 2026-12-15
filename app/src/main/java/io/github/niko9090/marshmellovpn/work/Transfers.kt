@@ -40,7 +40,7 @@ import java.util.Collections
 /**
  * File e testi fra il telefono e i PC, passando dal server: in arrivo (li controlla il [Poller]: ogni 5 secondi con
  * l'app davanti, ogni 30 dietro) e in partenza. I testi arrivano da soli e restano nella chat «Messaggi ricevuti»
- * (come su Windows); i file si salvano da soli in Download/marshmelloVPN, senza nessuna domanda ([Inbox]), e alla fine
+ * (come su Windows); i file si salvano da soli direttamente in Download, senza nessuna domanda ([Inbox]), e alla fine
  * c'è solo l'avviso «Ricevuto «nome» da PC», che toccato apre il file. I file viaggiano a pezzi, con pausa e ripresa,
  * nel [TransferEngine]; finché qualcosa viaggia il [TransferService] tiene viva l'app, e con l'app chiusa la sveglia
  * il lavoro in sottofondo ([InboxJob]). Le funzioni che chiamano il server sono bloccanti.
@@ -315,7 +315,7 @@ class Transfers(
 
     /**
      * «Riprova» su un file fermo (non obbligatorio: si riprova anche da solo): parte subito la ricezione a pezzi, che
-     * finisce in Download/marshmelloVPN e si vede in «Trasferimenti». Restituisce il messaggio per l'utente.
+     * finisce in Download e si vede in «Trasferimenti». Restituisce il messaggio per l'utente.
      */
     fun accept(id: String): String {
         me() ?: return "Serve l'accesso all'account per ricevere file."

@@ -92,7 +92,7 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
 **File e testi**
 - Da qualsiasi app: «Condividi» → marshmelloVPN → scegli il PC. I file arrivano sul PC da soli (con RdpManager
   recente), i testi con «Copia negli appunti».
-- In arrivo: i file si salvano da soli in Download/marshmelloVPN, **senza nessuna domanda**, appena sono pronti sul
+- In arrivo: i file si salvano da soli direttamente in Download, **senza nessuna domanda**, appena sono pronti sul
   server; alla fine c'è solo la notifica «Ricevuto «nome» da PC», che toccata apre il file (o «Download», se nessuna
   app lo apre). Se il salvataggio non riesce si riprova da soli (tre volte a un minuto, poi ogni 10 minuti); il file
   resta in plancia con «Riprova» e «Rifiuta», che si possono usare ma non servono. I testi arrivano da soli, con la
