@@ -147,8 +147,8 @@ class TunnelManager(
     @Volatile private var warnedRelayKey: String? = null
 
     /**
-     * Il relay di questa sessione dell'app: se il server risponde 404/400/426 non si riprova per un po' (un'ora con «sempre
-     * via HTTPS», 2 minuti in automatico: [LinkPolicy.relayRetryMs]) o fino al cambio di rete. Il client cerca i nomi non
+     * Il relay di questa sessione dell'app: se il server risponde 404/400/426 non si riprova per un po' (2 minuti, o un'ora
+     * con «sempre via HTTPS» e l'UDP che risponde: [LinkPolicy.relayRetryMs]) o fino al cambio di rete. Il client cerca i nomi non
      * già risolti col DNS delle reti vere, mai con quello del tunnel.
      */
     private val relay = RelaySwitch(
@@ -158,8 +158,11 @@ class TunnelManager(
         log = ::log,
         onServerWithoutRelay = { code -> onServerWithoutRelay(code) },
         onBroken = { onRelayBroken() },
-        retryMs = { LinkPolicy.relayRetryMs(store.relayAlways) },
+        retryMs = { LinkPolicy.relayRetryMs(store.relayAlways, udpAnswering) },
     )
+
+    /** Il tunnel UDP risponde adesso ([LinkPolicy.udpAnswers]): lo aggiorna ogni controllo delle statistiche. */
+    @Volatile private var udpAnswering = false
 
     /** Un handshake da questo istante in poi è una risposta al profilo attuale (preso prima di `setState`). */
     @Volatile private var handshakeFloor = 0L
@@ -396,6 +399,7 @@ class TunnelManager(
             retryJob?.cancel()
         }
         stopPolling()
+        udpAnswering = false
         _state.update { it.copy(phase = TunnelPhase.Stopping) }
         try {
             reconfiguring = true
@@ -777,6 +781,7 @@ class TunnelManager(
                 log(LinkText.up(current, store.relayAlways))
             }
         }
+        udpAnswering = LinkPolicy.udpAnswers(current, seen, hs?.let { now - it })
         val keepalive = b.persistentKeepalive > 0
         val order = order(b)
         val startOver = LinkPolicy.shouldStartOver(seen, hs?.let { now - it }, keepalive)

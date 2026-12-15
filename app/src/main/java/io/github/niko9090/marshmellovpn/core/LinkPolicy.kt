@@ -158,14 +158,27 @@ object LinkPolicy {
     fun serverWithoutRelay(httpCode: Int): Boolean = httpCode == 404 || httpCode == 400 || httpCode == 426
 
     /**
-     * Il relay si può provare: il server non ha risposto 404/400/426 ([unsupportedAt]), o è passato [retryMs] (un'ora con
-     * «sempre via HTTPS», 2 minuti in automatico: [relayRetryMs]).
+     * Il relay si può provare: il server non ha risposto 404/400/426 ([unsupportedAt]), o è passato [retryMs] (2 minuti, o
+     * un'ora con «sempre via HTTPS» e l'UDP che risponde: [relayRetryMs]).
      */
     fun relayAvailable(unsupportedAt: Long?, now: Long, retryMs: Long = RELAY_RETRY_MS): Boolean =
         unsupportedAt == null || now - unsupportedAt >= retryMs
 
-    /** Quanto resta escluso il relay dopo un 404/400/426: [RELAY_RETRY_MS] o [RELAY_RETRY_AUTOMATIC_MS]. */
-    fun relayRetryMs(alwaysRelay: Boolean): Long = if (alwaysRelay) RELAY_RETRY_MS else RELAY_RETRY_AUTOMATIC_MS
+    /**
+     * Quanto resta escluso il relay dopo un 404/400/426. Un'ora ([RELAY_RETRY_MS]) solo con «sempre via HTTPS» e il tunnel
+     * UDP che risponde ([udpAnswers]): lì ogni prova spegnerebbe un tunnel che va. Altrimenti 2 minuti
+     * ([RELAY_RETRY_AUTOMATIC_MS]): in automatico, o con «sempre via HTTPS» e l'UDP muto (come al lavoro), la VPN di fatto
+     * è giù e restare un'ora senza relay vuol dire un'ora senza VPN. Uguale su Windows.
+     */
+    fun relayRetryMs(alwaysRelay: Boolean, udpAnswers: Boolean): Long =
+        if (alwaysRelay && udpAnswers) RELAY_RETRY_MS else RELAY_RETRY_AUTOMATIC_MS
+
+    /**
+     * Il tunnel UDP risponde: il modo in uso non è il relay, c'è stato un handshake dopo l'ultimo cambio ([handshakeSeen])
+     * ed è di meno di [SILENCE_MS] fa ([sinceHandshakeMs]).
+     */
+    fun udpAnswers(mode: LinkMode, handshakeSeen: Boolean, sinceHandshakeMs: Long?): Boolean =
+        mode != LinkMode.Relay && handshakeSeen && sinceHandshakeMs != null && sinceHandshakeMs < SILENCE_MS
 
     /**
      * Fra quanto guardare di nuovo le statistiche: il passo normale [intervalMs] (2 s con l'app davanti, 15 s dietro), ma

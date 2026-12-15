@@ -153,12 +153,13 @@ class RelaySwitchTest {
     @Test
     fun `server senza relay in automatico - si riprova dopo 2 minuti`() {
         var always = false
+        var udp = false
         val auto = RelaySwitch(
             newBridge = { u, p, listener -> FakeBridge(u, p, listener, 41_000 + made.size, false).also { made += it } },
             log = { log += it },
             onServerWithoutRelay = { withoutRelay += it },
             now = { clock },
-            retryMs = { LinkPolicy.relayRetryMs(always) },
+            retryMs = { LinkPolicy.relayRetryMs(always, udp) },
         )
         auto.prepare(url, path(null))
         auto.commit(true)
@@ -169,8 +170,11 @@ class RelaySwitchTest {
         assertFalse(auto.available)
         clock += 1
         assertTrue(auto.available)
-        // Con «sempre via HTTPS» il relay si prova anche con l'UDP che va: lì resta l'ora.
+        // «Sempre via HTTPS» con l'UDP muto: la VPN è giù, bastano i 2 minuti.
         always = true
+        assertTrue(auto.available)
+        // Con l'UDP che risponde il relay si proverebbe spegnendo un tunnel che va: lì resta l'ora.
+        udp = true
         assertFalse(auto.available)
         clock += 3_600_000 - 120_000
         assertTrue(auto.available)

@@ -62,7 +62,8 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   Quando cambi rete riprova prima WireGuard normale, che è più veloce. In «Collegamento» puoi scegliere «Sempre via
   HTTPS» per le reti che bloccano WireGuard dopo qualche minuto. Usa il proxy di sistema, se c'è. Serve rdpm-sync 1.3.0
   o più recente: se il server (o un proxy in mezzo) risponde 404, 400 o 426, l'app lo scrive nel registro, usa WireGuard
-  come prima e riprova via HTTPS quando cambi rete o dopo 2 minuti (dopo un'ora con «Sempre via HTTPS»). Un profilo
+  come prima e riprova via HTTPS quando cambi rete o dopo 2 minuti (dopo un'ora con «Sempre via HTTPS» se intanto
+  WireGuard normale risponde). Un profilo
   `.conf` può indicare l'indirizzo con la riga `Relay = wss://…` nella sezione `[Peer]`; se non è valida si ignora.
 - **Condividi registro** (menu ⋮ della plancia): se la VPN non si collega, manda il registro a chi ti aiuta, con la
   posta o una chat, senza cavo né adb. Dentro ci sono lo stato di adesso, le righe dell'app sul collegamento (quale

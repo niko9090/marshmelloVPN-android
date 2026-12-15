@@ -21,8 +21,9 @@
   controllo cade proprio allo scadere dei 20 secondi (30 col relay).
 - **Un solo «400» dal relay non lascia più il telefono un'ora senza VPN.** Se il server (o un proxy in mezzo) rispondeva
   404, 400 o 426, il collegamento via HTTPS si escludeva per un'ora; senza endpoint di casa restava un solo modo, l'UDP
-  pubblico, e l'app non cambiava più niente, nemmeno spegnendo e riaccendendo la VPN. In «Collegamento: automatico» ora
-  si riprova dopo 2 minuti (con «Sempre via HTTPS» resta un'ora, perché lì ogni prova spegne un UDP che funziona).
+  pubblico, e l'app non cambiava più niente, nemmeno spegnendo e riaccendendo la VPN. Ora si riprova dopo 2 minuti,
+  anche con «Sempre via HTTPS» quando l'UDP non ha un handshake (la VPN di fatto è giù, come al lavoro). Resta un'ora
+  solo con «Sempre via HTTPS» e l'UDP che risponde, perché lì ogni prova spegne un tunnel che funziona. Come su Windows.
 - **Condividi registro**, nel menu ⋮: manda a chi ti aiuta (posta, chat, «Copia») lo stato della VPN, le righe dell'app
   sul collegamento e quelle di WireGuard, senza cavo né adb. Il registro dice anche quale ordine di tentativi sceglie
   all'accensione, quando non c'è altro da provare e perché, i cambi non riusciti, la VPN giù e i nuovi tentativi, e con

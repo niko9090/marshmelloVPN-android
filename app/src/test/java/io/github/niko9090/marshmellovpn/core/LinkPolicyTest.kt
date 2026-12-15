@@ -171,10 +171,11 @@ class LinkPolicyTest {
     fun `server senza relay in automatico - si riprova dopo 2 minuti, con «sempre via HTTPS» dopo un'ora`() {
         // In automatico il relay si prova solo quando WireGuard in UDP non risponde: allora la VPN non va comunque, e un
         // solo 400 (un proxy, un server che si riavvia) non deve lasciare il telefono un'ora senza VPN.
-        assertEquals(120_000, LinkPolicy.relayRetryMs(alwaysRelay = false))
-        assertEquals(3_600_000, LinkPolicy.relayRetryMs(alwaysRelay = true))
+        assertEquals(120_000, LinkPolicy.relayRetryMs(alwaysRelay = false, udpAnswers = false))
+        assertEquals(120_000, LinkPolicy.relayRetryMs(alwaysRelay = false, udpAnswers = true))
+        assertEquals(3_600_000, LinkPolicy.relayRetryMs(alwaysRelay = true, udpAnswers = true))
         val t = 1_000_000L
-        val auto = LinkPolicy.relayRetryMs(alwaysRelay = false)
+        val auto = LinkPolicy.relayRetryMs(alwaysRelay = false, udpAnswers = false)
         assertFalse(LinkPolicy.relayAvailable(unsupportedAt = t, now = t + 119_999, retryMs = auto))
         assertTrue(LinkPolicy.relayAvailable(unsupportedAt = t, now = t + 120_000, retryMs = auto))
     }
@@ -183,7 +184,7 @@ class LinkPolicyTest {
     fun `UDP che non risponde e un 400 dal relay - in automatico non si resta solo in UDP per un'ora`() {
         // Com'era: dopo il 400 l'ordine restava [pubblico] per un'ora; con un solo modo non si cambia mai, e WireGuard
         // continuava a bussare in UDP a un server che non risponde (riprodotto nell'emulatore).
-        val retry = LinkPolicy.relayRetryMs(alwaysRelay = false)
+        val retry = LinkPolicy.relayRetryMs(alwaysRelay = false, udpAnswers = false)
         val refusedAt = 0L
         var t = 0L
         while (true) {
@@ -435,5 +436,58 @@ class LinkPolicyTest {
         assertFalse(line.contains(phone.privateKey.take(12)))
         assertEquals(line, LogBook.clean(line))
         assertEquals("Chiavi pubbliche in uso: telefono non valida, server non valida.", LinkText.keys(null, "corta"))
+    }
+
+    /**
+     * «Sempre via HTTPS» e il relay che risponde 400 (come Windows): con l'UDP muto la VPN di fatto è giù, e il relay si
+     * riprova dopo circa 2 minuti; con l'UDP che risponde resta l'ora, per non spegnere un tunnel che va.
+     */
+    @Test
+    fun `sempre via HTTPS, 400 e UDP muto - di nuovo via HTTPS dopo circa 2 minuti`() {
+        val refusedAt = 0L
+        var t = 0L
+        // Dopo il 400 si va in UDP (pubblico), che non ha handshake.
+        var mode = Public
+        while (mode != Relay) {
+            t += 15_000
+            assertTrue("ancora niente HTTPS dopo $t ms", t <= 600_000)
+            val udp = LinkPolicy.udpAnswers(mode, handshakeSeen = false, sinceHandshakeMs = null)
+            assertFalse(udp)
+            val available = LinkPolicy.relayAvailable(refusedAt, t, LinkPolicy.relayRetryMs(alwaysRelay = true, udpAnswers = udp))
+            val order = order(hasLan = false, relay = available, always = true)
+            if (LinkPolicy.backToRelay(true, available, mode, sinceRelayTryMs = t) ||
+                LinkPolicy.shouldAdvance(mode, order, false, t, keepalive = true, togglesWithoutHandshake = 3)
+            ) mode = LinkPolicy.next(mode, order)
+        }
+        // Al primo controllo (ogni 15 s con l'app dietro) dopo i 2 minuti.
+        assertEquals(120_000, t)
+    }
+
+    @Test
+    fun `sempre via HTTPS, 400 e UDP che risponde - niente HTTPS prima dell'ora`() {
+        val refusedAt = 0L
+        var t = 0L
+        val mode = Public
+        while (t < 3_600_000 - 15_000) {
+            t += 15_000
+            // Handshake ogni 2 minuti circa, come con il keepalive.
+            val udp = LinkPolicy.udpAnswers(mode, handshakeSeen = true, sinceHandshakeMs = t % 120_000)
+            assertTrue(udp)
+            val available = LinkPolicy.relayAvailable(refusedAt, t, LinkPolicy.relayRetryMs(alwaysRelay = true, udpAnswers = udp))
+            assertFalse("relay di nuovo a $t ms con l'UDP che va", available)
+            assertFalse(LinkPolicy.backToRelay(true, available, mode, sinceRelayTryMs = t))
+        }
+        t = 3_600_000
+        assertTrue(LinkPolicy.relayAvailable(refusedAt, t, LinkPolicy.relayRetryMs(alwaysRelay = true, udpAnswers = true)))
+    }
+
+    @Test
+    fun `UDP che risponde - solo fuori dal relay, con un handshake recente`() {
+        assertTrue(LinkPolicy.udpAnswers(Public, handshakeSeen = true, sinceHandshakeMs = 10_000))
+        assertTrue(LinkPolicy.udpAnswers(Lan, handshakeSeen = true, sinceHandshakeMs = 0))
+        assertFalse("il relay non è l'UDP", LinkPolicy.udpAnswers(Relay, handshakeSeen = true, sinceHandshakeMs = 10_000))
+        assertFalse("nessun handshake dopo il cambio", LinkPolicy.udpAnswers(Public, handshakeSeen = false, sinceHandshakeMs = 10_000))
+        assertFalse("server zitto da 5 minuti", LinkPolicy.udpAnswers(Public, handshakeSeen = true, sinceHandshakeMs = LinkPolicy.SILENCE_MS))
+        assertFalse(LinkPolicy.udpAnswers(Public, handshakeSeen = true, sinceHandshakeMs = null))
     }
 }
