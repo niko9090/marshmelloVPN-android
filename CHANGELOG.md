@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN per Android
 
-## Non pubblicata
+## 1.7.1
 
 - **«Non trovo l'indirizzo del server della VPN» non spegne più la VPN.** Il nome del server lo cercava la libreria
   WireGuard, col DNS della rete del momento: dove quel DNS non dà il nome (certe reti aziendali lo filtrano, o danno
