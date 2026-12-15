@@ -161,7 +161,8 @@ class TunnelManager(
      */
     private val realNetworksDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = networks.lookupAll(hostname).ifEmpty {
-            addresses.find(hostname, useNetwork = false)?.let { listOf(InetAddress.getByName(it.ip)) }.orEmpty()
+            addresses.find(hostname, useNetwork = false)?.let { runCatching { InetAddress.getByName(it.ip) }.getOrNull() }
+                ?.let { listOf(it) }.orEmpty()
         }
     }
 
@@ -555,10 +556,12 @@ class TunnelManager(
         var next = requested
         // Il nome del server per i modi in UDP si cerca qui, una volta per nome in questo giro ([ServerAddress]): la
         // libreria WireGuard riceve solo l'IP e non usa mai il DNS del processo (la causa di «Non trovo l'indirizzo…»).
+        // Tutte le ricerche di questo giro insieme non superano [ServerAddress.LOOKUP_MS] (5 s): poi l'IP salvato.
         val found = HashMap<String, FoundAddress?>()
+        val lookupEnd = System.currentTimeMillis() + ServerAddress.LOOKUP_MS
         fun addressOf(m: LinkMode): FoundAddress? {
             val host = udpName(b, m) ?: return null
-            if (!found.containsKey(host)) found[host] = addresses.find(host)
+            if (!found.containsKey(host)) found[host] = addresses.find(host, waitMs = lookupEnd - System.currentTimeMillis())
             return found[host]
         }
         var missing = false

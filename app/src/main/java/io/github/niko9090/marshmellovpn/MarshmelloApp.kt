@@ -7,6 +7,7 @@ import io.github.niko9090.marshmellovpn.core.AccountSession
 import io.github.niko9090.marshmellovpn.core.CleartextPolicy
 import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.Doh
+import io.github.niko9090.marshmellovpn.core.FileAddressMemory
 import io.github.niko9090.marshmellovpn.core.LogBook
 import io.github.niko9090.marshmellovpn.core.Reconfirm
 import io.github.niko9090.marshmellovpn.core.ServerAddress
@@ -53,7 +54,7 @@ class AppGraph(app: Application) {
     val addresses = ServerAddress(
         network = { host -> networks.ipv4OnRealNetworks(host) },
         doh = { host -> Doh.lookup(host, networks.dohClient()) },
-        memory = store.addressMemory,
+        memory = FileAddressMemory(File(app.filesDir, "indirizzi-server.txt")),
     )
     val tunnel = TunnelManager(app, store, networks, addresses, logBook)
     val tailscale = TailscaleBridge(app, store, networks)
@@ -87,9 +88,11 @@ class AppGraph(app: Application) {
         outsideClient = {
             networks.internetNetwork()?.let { net ->
                 Reconfirm.outsideClient(store.serverUrl, net.socketFactory) { host ->
-                    // Il DNS della rete vera; se non risponde (o filtra il nome) il DNS-over-HTTPS o l'IP salvato.
-                    runCatching { net.getAllByName(host).toList() }.getOrNull().orEmpty().ifEmpty {
-                        addresses.find(host, useNetwork = false)?.let { listOf(InetAddress.getByName(it.ip)) }.orEmpty()
+                    // Il DNS della rete vera (0.0.0.0 e 127.x valgono come «non risolto»); se non risponde, o filtra il
+                    // nome, il DNS-over-HTTPS o l'IP salvato.
+                    runCatching { net.getAllByName(host).filter { ServerAddress.usable(host, it) } }.getOrNull().orEmpty().ifEmpty {
+                        addresses.find(host, useNetwork = false)?.let { runCatching { InetAddress.getByName(it.ip) }.getOrNull() }
+                            ?.let { listOf(it) }.orEmpty()
                     }
                 }
             }

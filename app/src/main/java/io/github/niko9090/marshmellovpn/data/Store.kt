@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.niko9090.marshmellovpn.core.AccountVault
-import io.github.niko9090.marshmellovpn.core.AddressMemory
 import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.FollowList
 import io.github.niko9090.marshmellovpn.core.KnownPeers
@@ -123,15 +122,6 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         get() = prefs.getBoolean(K_RELAY_ALWAYS, false)
         set(value) = prefs.edit().putBoolean(K_RELAY_ALWAYS, value).apply()
 
-    /** L'ultimo IPv4 buono per ogni nome del server ([ServerAddress]): serve quando non risponde nessun DNS. */
-    val addressMemory: AddressMemory = object : AddressMemory {
-        override fun get(host: String): String? = prefs.getString(K_ADDRESS + host.lowercase(), null)
-
-        override fun put(host: String, ip: String) {
-            if (get(host) != ip) prefs.edit().putString(K_ADDRESS + host.lowercase(), ip).apply()
-        }
-    }
-
     /** Tailscale l'abbiamo spento noi con «Collega»: va riacceso al prossimo «Scollega». */
     var tailscalePaused: Boolean
         get() = prefs.getBoolean(K_TAILSCALE_PAUSED, false)
@@ -244,7 +234,6 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_TAILSCALE_SWAP = "vpn.scambioTailscale"
         const val K_TAILSCALE_PAUSED = "vpn.tailscaleSpentoDaNoi"
         const val K_RELAY_ALWAYS = "vpn.sempreHttps"
-        const val K_ADDRESS = "dns.ultimoIp."
         const val K_HINT_SERVER = "avvio.server"
         const val K_HINT_CODE = "avvio.codice"
         const val K_FOLLOW = "pc.avvisi"

@@ -105,12 +105,13 @@ class LocalNetworks(context: Context) {
 
     /**
      * Tutti gli indirizzi di [host] dalla prima rete vera che risponde (prima Wi-Fi e cavo, poi i dati mobili, per ultimo
-     * il DNS di sistema), gli IPv4 per primi; vuoto se nessuna risponde. Per il client del relay, quando il nome non è già
-     * risolto. Bloccante.
+     * il DNS di sistema), gli IPv4 per primi, senza 0.0.0.0 e 127.x ([ServerAddress.usable]); vuoto se nessuna risponde.
+     * Per il client del relay, quando il nome non è già risolto. Bloccante.
      */
     fun lookupAll(host: String): List<InetAddress> {
         for (lookup in lookups()) {
-            val found = runCatching { lookup(host) }.getOrNull().orEmpty()
+            // 0.0.0.0 e 127.x (DNS che bloccano) valgono come «non risolto»: il ponte del relay non parte mai lì.
+            val found = runCatching { lookup(host) }.getOrNull().orEmpty().filter { ServerAddress.usable(host, it) }
             if (found.isNotEmpty()) return found.sortedByDescending { it is Inet4Address }
         }
         return emptyList()
@@ -132,7 +133,12 @@ class LocalNetworks(context: Context) {
     fun ipv4OnRealNetworks(host: String): List<String> {
         val nets = links.keys.filter { internet[it] == true }.sortedByDescending { localTransport[it] == true }
         return ServerAddress.firstOf(
-            nets.map { network -> { network.getAllByName(host).filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress } } },
+            nets.map { network ->
+                {
+                    network.getAllByName(host).filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+                        .filter { ServerAddress.usable(host, it) }
+                }
+            },
             ServerAddress.NETWORK_TIMEOUT_MS,
         )
     }

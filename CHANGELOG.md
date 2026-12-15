@@ -13,6 +13,14 @@
      cambio di rete, e intanto il collegamento via HTTPS, se c'è.
   Nel registro una riga dice da dove viene l'indirizzo: «rete», «DNS-over-HTTPS» o «IP salvato». La stessa regola vale
   per il collegamento via HTTPS e per la riconferma del profilo.
+  - Si salvano, e arrivano dal DNS-over-HTTPS, solo IPv4 pubblici. Un IP privato dal DNS della rete (un DNS interno)
+    vale per quella volta ma non si salva: il portale di un albergo non cancella l'IP buono. 0.0.0.0 e 127.x valgono
+    come «non trovato», anche per il collegamento via HTTPS, che non parte mai verso 0.0.0.0.
+  - L'attesa è breve: la rete ha 2 secondi da sola, poi parte anche il DNS-over-HTTPS; al massimo 5 secondi in tutto.
+    Lo stesso nome chiesto insieme (via HTTPS e WireGuard) si cerca una volta sola.
+  - Il DNS-over-HTTPS non segue i redirect e non legge risposte oltre i 64 KB. Una risposta strana o un nome non valido
+    fanno solo passare al passo dopo. L'IP salvato sta in un file privato dell'app, scritto in un colpo solo (prima un
+    file temporaneo, poi la rinomina).
 
 ## 1.7.0
 

@@ -66,8 +66,8 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   WireGuard normale risponde). Un profilo
   `.conf` può indicare l'indirizzo con la riga `Relay = wss://…` nella sezione `[Peer]`; se non è valida si ignora.
 - **Indirizzo del server**: il nome dell'endpoint lo cerca l'app, col DNS delle reti vere (mai quello del tunnel); se
-  non risponde o filtra il nome, col DNS-over-HTTPS (Cloudflare e Google); se non risponde nessuno, con l'ultimo IP
-  buono salvato. Senza indirizzo la VPN resta accesa («Non trovo il server, riprovo») e riprova ogni 30 secondi e a ogni
+  non risponde entro 2 secondi o filtra il nome (0.0.0.0, 127.x), anche col DNS-over-HTTPS (Cloudflare e Google); se non
+  risponde nessuno entro 5 secondi, con l'ultimo IP pubblico buono salvato. Senza indirizzo la VPN resta accesa («Non trovo il server, riprovo») e riprova ogni 30 secondi e a ogni
   cambio di rete. Nel registro c'è la fonte: «rete», «DNS-over-HTTPS» o «IP salvato».
 - **Condividi registro** (menu ⋮ della plancia): se la VPN non si collega, manda il registro a chi ti aiuta, con la
   posta o una chat, senza cavo né adb. Dentro ci sono lo stato di adesso, le righe dell'app sul collegamento (quale

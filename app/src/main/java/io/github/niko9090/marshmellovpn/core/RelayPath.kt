@@ -49,7 +49,8 @@ data class RelayPath(
         fun plan(url: String, proxy: Proxy?, resolve: (String) -> String?): RelayPath {
             val host = host(url, proxy) ?: return RelayPath(proxy = proxy)
             if (IpText.isIpv4(host)) return RelayPath(proxy = proxy, excludedIp = host)
-            val ip = runCatching { resolve(host) }.getOrNull()?.takeIf { IpText.isIpv4(it) }
+            // 0.0.0.0 e 127.x valgono come «non trovato» ([ServerAddress.usable]): il ponte non parte mai lì.
+            val ip = runCatching { resolve(host) }.getOrNull()?.takeIf { IpText.isIpv4(it) && ServerAddress.usable(host, it) }
                 ?: return RelayPath(proxy = proxy)
             return RelayPath(proxy = proxy, pins = mapOf(host.lowercase() to ip), excludedIp = ip)
         }
