@@ -74,7 +74,8 @@ object LinkPolicy {
      *
      * @param inside casa dimostrata ([EndpointPolicy.choose]): si parte dall'endpoint di casa
      * @param hasLan il profilo ha `LanEndpoint`
-     * @param lanHint uno degli indirizzi locali è nella stessa barra 24 dell'endpoint di casa
+     * @param lanHint l'endpoint di casa come ultimo tentativo ([EndpointPolicy.lanAsLastResort]): stessa barra 24 e casa
+     *   non smentita dalla prova
      * @param relay il relay si può provare (indirizzo noto e server che non ha detto di non averlo)
      * @param alwaysRelay «Collegamento: sempre via HTTPS»: solo il relay, se si può
      */
@@ -286,6 +287,22 @@ object LinkText {
     /** La riconferma ([Reconfirm]) ha salvato un profilo che cambia il tunnel, di solito un altro indirizzo del telefono. */
     fun profileChanged(address: String): String =
         "Il profilo della VPN è cambiato sul server (indirizzo $address): rimetto su il tunnel nello stesso modo."
+
+    /**
+     * Le chiavi pubbliche in uso, accorciate ([keyPrint]): si confrontano con i peer del server. Non sono segrete, e
+     * l'inizio basta a riconoscerle.
+     */
+    fun keys(phonePublicKey: String?, serverPublicKey: String): String =
+        "Chiavi pubbliche in uso: telefono ${keyPrint(phonePublicKey)}, server ${keyPrint(serverPublicKey)}."
+
+    /** I primi [KEY_PRINT] caratteri di una chiave pubblica valida, seguiti da «…»; altrimenti «non valida». */
+    fun keyPrint(publicKey: String?): String =
+        if (WireGuardKeys.isValidKey(publicKey)) publicKey!!.take(KEY_PRINT) + "…" else "non valida"
+
+    const val KEY_PRINT = 6
+
+    /** Il tentativo sull'endpoint di casa si salta: la prova di casa, fatta su queste reti, non ha risposto. */
+    const val NOT_HOME = "Stessa rete di casa nei numeri, ma il server di casa non risponde: niente endpoint di casa."
     const val RELAY_SKIPPED = "Le reti del tunnel prenderebbero anche il collegamento via HTTPS e non so l'IPv4 del suo " +
         "server (o del proxy): per questo tentativo niente collegamento via HTTPS."
 

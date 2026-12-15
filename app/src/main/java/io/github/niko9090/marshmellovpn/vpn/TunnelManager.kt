@@ -15,7 +15,9 @@ import io.github.niko9090.marshmellovpn.core.ExitCheckCause
 import io.github.niko9090.marshmellovpn.core.ExitState
 import io.github.niko9090.marshmellovpn.core.ExitVerdict
 import io.github.niko9090.marshmellovpn.core.ExitWatch
+import io.github.niko9090.marshmellovpn.core.HomeCheck
 import io.github.niko9090.marshmellovpn.core.HomeProbe
+import io.github.niko9090.marshmellovpn.core.IpText
 import io.github.niko9090.marshmellovpn.core.LateClose
 import io.github.niko9090.marshmellovpn.core.LateCloseVerdict
 import io.github.niko9090.marshmellovpn.core.LinkMode
@@ -38,6 +40,7 @@ import io.github.niko9090.marshmellovpn.core.VpnExit
 import io.github.niko9090.marshmellovpn.core.VpnStop
 import io.github.niko9090.marshmellovpn.core.WebSocketRelayBridge
 import io.github.niko9090.marshmellovpn.core.WireGuardConfig
+import io.github.niko9090.marshmellovpn.core.WireGuardKeys
 import io.github.niko9090.marshmellovpn.data.Store
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -172,7 +175,9 @@ class TunnelManager(
 
     /** Le reti locali per cui vale la scelta dell'endpoint (R2), se lì la casa era dimostrata, e l'ultima prova (R1). */
     @Volatile private var chosenFor: String? = null
-    @Volatile private var inside = false
+    /** La prova di casa per le reti in uso ([EndpointPolicy.check]). */
+    @Volatile private var home = HomeCheck.NotHome
+    private val inside: Boolean get() = home == HomeCheck.Proven
     @Volatile private var probedFor: String? = null
     @Volatile private var probedOk = false
 
@@ -352,10 +357,12 @@ class TunnelManager(
         }
         relayTriedAt = null
         togglesWithoutHandshake = 0
-        inside = provenHome(config, locals)
+        home = homeCheck(config, locals)
         val order = order(config)
         val first = order.first()
         log(LinkText.plan(order, store.exitWanted, relayUrl, relay.unsupportedCode))
+        log(LinkText.keys(publicKeyOf(config), config.peerPublicKey))
+        noteNotHome(config, locals)
         // La strada del relay (proxy, IPv4) si cerca all'accensione, col tunnel ancora giù, al massimo 3 s e mai sul thread
         // principale: serve subito solo con «sempre via HTTPS», altrimenti si cerca intanto e si tiene per quando servirà.
         if (first == LinkMode.Relay) resolveRelay() else scope.launch { resolveRelay() }
@@ -817,7 +824,7 @@ class TunnelManager(
         LinkPolicy.order(
             inside = inside,
             hasLan = b.lanEndpoint.isNotEmpty(),
-            lanHint = VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses()),
+            lanHint = EndpointPolicy.lanAsLastResort(VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses()), home),
             relay = relayAllowed,
             alwaysRelay = store.relayAlways,
         )
@@ -897,7 +904,14 @@ class TunnelManager(
                 )
             }
             val locals = networks.current()
-            add("Reti locali (Wi-Fi o cavo): ${locals.size}; casa dimostrata: ${if (inside) "sì" else "no"}")
+            if (b != null) add(LinkText.keys(publicKeyOf(b), b.peerPublicKey))
+            add(
+                "Reti locali (Wi-Fi o cavo): ${locals.size}; casa: " + when (home) {
+                    HomeCheck.Proven -> "dimostrata"
+                    HomeCheck.NotHome -> "no"
+                    HomeCheck.Unproven -> "non si può provare (l'endpoint di casa resta l'ultimo tentativo)"
+                },
+            )
         }
     }
 
@@ -916,20 +930,42 @@ class TunnelManager(
      * (la `socketFactory` di quella rete, mai il tunnel). Il risultato vale finché non cambiano le reti locali, il server
      * o l'endpoint di casa.
      */
-    private fun provenHome(b: WireGuardConfig, locals: List<LocalNet>): Boolean {
+    private fun homeCheck(b: WireGuardConfig, locals: List<LocalNet>): HomeCheck {
         val local = VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address })
-        return EndpointPolicy.choose(hint = local != null) {
+        return EndpointPolicy.check(hint = local != null, probe = homeProbe(b, locals, local))
+    }
+
+    /**
+     * La prova di [HomeProbe] da [local], o null se non si può fare: nessuna rete vera con quell'indirizzo, server scritto
+     * come IP o non «https://», endpoint di casa senza IPv4. Un esito vale per le stesse reti, server ed endpoint di casa.
+     */
+    private fun homeProbe(b: WireGuardConfig, locals: List<LocalNet>, local: String?): (() -> Boolean)? {
+        val net = locals.firstOrNull { it.address == local } ?: return null
+        val url = HomeProbe.healthUrl(store.serverUrl) ?: return null
+        val ip = WireGuardConfig.parseEndpoint(b.lanEndpoint)?.host?.takeIf { IpText.isIpv4(it) } ?: return null
+        return {
             val key = localKey(locals) + "#" + b.lanEndpoint + "#" + store.serverUrl
-            if (probedFor == key) return@choose probedOk
-            val net = locals.firstOrNull { it.address == local }
-            val url = HomeProbe.healthUrl(store.serverUrl)
-            val ip = WireGuardConfig.parseEndpoint(b.lanEndpoint)?.host
-            val ok = net != null && url != null && ip != null && HomeProbe.check(url, ip, net.network.socketFactory)
-            probedOk = ok
-            probedFor = key
-            ok
+            if (probedFor == key) {
+                probedOk
+            } else {
+                HomeProbe.check(url, ip, net.network.socketFactory).also {
+                    probedOk = it
+                    probedFor = key
+                }
+            }
         }
     }
+
+    /** Stessi numeri di casa ma la prova non risponde: si dice nel registro, così si capisce perché niente endpoint di casa. */
+    private fun noteNotHome(b: WireGuardConfig, locals: List<LocalNet>) {
+        if (home == HomeCheck.NotHome && VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address }) != null) {
+            log(LinkText.NOT_HOME)
+        }
+    }
+
+    /** La chiave pubblica del telefono nel profilo [b] (null se la chiave privata non è valida). */
+    private fun publicKeyOf(b: WireGuardConfig): String? =
+        runCatching { WireGuardKeys.publicKeyFromPrivate(b.privateKey) }.getOrNull()
 
     /**
      * La rete è cambiata: aspetto che si assesti (6 s con ogni modo: [LinkPolicy.networkDelay]), poi decido (R2).
@@ -955,13 +991,14 @@ class TunnelManager(
             if (!changed) return@launch
             relayRefusedOn = null
             relay.networkChanged()
-            val hint = VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address }) != null
-            val home = EndpointPolicy.afterNetworkChange(inside, changed, hint) { provenHome(b, locals) }
+            val local = VpnEndpointChoice.matchingLocal(b.lanEndpoint, locals.map { it.address })
+            val hint = local != null
+            val checked = EndpointPolicy.afterNetworkChange(home, changed, hint, homeProbe(b, locals, local))
             ensureActive()
             val first = LinkPolicy.order(
-                inside = home,
+                inside = checked == HomeCheck.Proven,
                 hasLan = b.lanEndpoint.isNotEmpty(),
-                lanHint = hint,
+                lanHint = EndpointPolicy.lanAsLastResort(hint, checked),
                 relay = relayUrl != null && relay.available,
                 alwaysRelay = store.relayAlways,
             ).first()
@@ -972,7 +1009,8 @@ class TunnelManager(
                 // Le reti sono cambiate ancora durante la prova: decide il giro dopo.
                 if (localKey(networks.current()) != key) return@withLock
                 chosenFor = key
-                inside = home
+                home = checked
+                noteNotHome(b, locals)
                 // Reti nuove: la rete di sicurezza riparte veloce.
                 togglesWithoutHandshake = 0
                 val pathChanged = path != null && path != appliedRelayPath
@@ -1000,7 +1038,7 @@ class TunnelManager(
             val b = old.copy(lanEndpoint = lanEndpoint)
             val locals = networks.current()
             val key = localKey(locals)
-            val home = provenHome(b, locals)
+            val checked = homeCheck(b, locals)
             ensureActive()
             mutex.withLock {
                 // Intanto il tunnel è stato spento o riacceso (l'accensione ha già letto il profilo nuovo): niente da fare.
@@ -1008,7 +1046,7 @@ class TunnelManager(
                 base = b
                 // Le reti sono cambiate durante la prova: l'indirizzo nuovo resta, la scelta la rifà il cambio di rete.
                 if (localKey(networks.current()) != key) return@withLock
-                inside = home
+                home = checked
                 val first = order(b).first()
                 if (first != mode || mode == LinkMode.Lan) {
                     togglesWithoutHandshake = 0
@@ -1057,6 +1095,9 @@ class TunnelManager(
                 }
                 togglesWithoutHandshake = 0
                 log(LinkText.profileChanged(profile.shortAddress))
+                if (next.peerPublicKey != old.peerPublicKey || next.privateKey != old.privateKey) {
+                    log(LinkText.keys(publicKeyOf(next), next.peerPublicKey))
+                }
                 _state.update { if (it.phase == TunnelPhase.Up) it.copy(address = profile.shortAddress) else it }
                 reapply(exitApplied)
             }

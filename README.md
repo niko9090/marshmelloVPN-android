@@ -52,8 +52,10 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
 - Indirizzo VPN, ultimo contatto col server, dati ricevuti e inviati, da quanto è accesa.
 - Sceglie da sola l'endpoint: quello di casa solo quando è sicura di essere a casa, altrimenti quello su Internet. La
   stessa rete 192.168.1.x non basta (ce l'hanno tante case): dal Wi-Fi chiede al server, al suo indirizzo di casa, se
-  risponde con il suo certificato. Risceglie solo quando cambi rete (un altro Wi-Fi, dal Wi-Fi al 5G) e prova l'altro
-  endpoint se il server non risponde entro 20 secondi.
+  risponde con il suo certificato. Se non risponde (per esempio al lavoro, in una rete con gli stessi numeri di casa)
+  l'endpoint di casa non si prova per niente, così il collegamento via HTTPS non aspetta; resta come ultimo tentativo
+  solo quando la domanda non si può fare (server scritto come IP). Risceglie solo quando cambi rete (un altro Wi-Fi,
+  dal Wi-Fi al 5G) e prova l'altro endpoint se il server non risponde entro 20 secondi.
 - **Collegamento via HTTPS**: dove un firewall riconosce WireGuard e lo blocca (succede in alcune aziende), se in 20
   secondi il server non risponde marshmelloVPN manda gli stessi pacchetti WireGuard dentro una connessione HTTPS verso
   il server di sincronizzazione (`wss://<server>:8443/v1/vpn/relay`), da sola. Lo stato dice «Collegata via HTTPS».
@@ -64,7 +66,8 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   `.conf` può indicare l'indirizzo con la riga `Relay = wss://…` nella sezione `[Peer]`; se non è valida si ignora.
 - **Condividi registro** (menu ⋮ della plancia): se la VPN non si collega, manda il registro a chi ti aiuta, con la
   posta o una chat, senza cavo né adb. Dentro ci sono lo stato di adesso, le righe dell'app sul collegamento (quale
-  modo prova, quando cambia e perché) e quelle di WireGuard; mai chiavi o token.
+  modo prova, quando cambia e perché) e quelle di WireGuard; mai chiavi private o token. Delle chiavi pubbliche (del
+  telefono e del server) ci sono i primi 6 caratteri, per confrontarle con i peer del server.
 - I cambi di endpoint e di uscita non la lasciano mai spenta: se Android la chiude subito dopo un cambio, la rimette
   su da sola (dopo tre volte in un minuto si ferma, lo dice e riprova più tardi).
 - **Uscita da casa**: tutto il traffico passa dal server, come se navigassi da casa. Quando la accendi, marshmelloVPN

@@ -27,8 +27,8 @@ class EndpointPolicyTest {
     @Test
     fun `stesse reti locali - l'endpoint resta, con o senza handshake, e niente prova`() {
         // Con l'handshake l'endpoint funziona (R2); senza, decide la rete di sicurezza dei 20 secondi (sotto).
-        for (onLan in listOf(true, false)) {
-            assertEquals(onLan, EndpointPolicy.afterNetworkChange(onLan, setChanged = false, hint = true, probe = probe(!onLan)))
+        for (home in HomeCheck.entries) {
+            assertEquals(home, EndpointPolicy.afterNetworkChange(home, setChanged = false, hint = true, probe = probe(home != HomeCheck.Proven)))
         }
         assertEquals(0, probes)
     }
@@ -36,12 +36,35 @@ class EndpointPolicyTest {
     @Test
     fun `reti locali cambiate - si sceglie di nuovo con la prova`() {
         // Dal Wi-Fi di casa al 5G: nessuna rete locale, endpoint pubblico.
-        assertFalse(EndpointPolicy.afterNetworkChange(true, setChanged = true, hint = false, probe = probe(true)))
+        assertEquals(HomeCheck.NotHome, EndpointPolicy.afterNetworkChange(HomeCheck.Proven, setChanged = true, hint = false, probe = probe(true)))
         // Un altro Wi-Fi con la stessa 192.168.1.x: la prova non passa, pubblico.
-        assertFalse(EndpointPolicy.afterNetworkChange(false, setChanged = true, hint = true, probe = probe(false)))
+        assertEquals(HomeCheck.NotHome, EndpointPolicy.afterNetworkChange(HomeCheck.NotHome, setChanged = true, hint = true, probe = probe(false)))
         // Di nuovo a casa: la prova passa, endpoint di casa.
-        assertTrue(EndpointPolicy.afterNetworkChange(false, setChanged = true, hint = true, probe = probe(true)))
+        assertEquals(HomeCheck.Proven, EndpointPolicy.afterNetworkChange(HomeCheck.NotHome, setChanged = true, hint = true, probe = probe(true)))
         assertEquals(2, probes)
+    }
+
+    @Test
+    fun `esito della prova - dimostrata, smentita o impossibile`() {
+        assertEquals(HomeCheck.Proven, EndpointPolicy.check(hint = true, probe = probe(true)))
+        // La rete del lavoro con gli stessi numeri di casa: la prova si fa e non risponde il nostro server.
+        assertEquals(HomeCheck.NotHome, EndpointPolicy.check(hint = true, probe = probe(false)))
+        // Un'altra barra 24: niente prova.
+        assertEquals(HomeCheck.NotHome, EndpointPolicy.check(hint = false, probe = probe(true)))
+        assertEquals(2, probes)
+        // Stessa barra 24 ma nessuna prova possibile (server scritto come IP): non si sa.
+        assertEquals(HomeCheck.Unproven, EndpointPolicy.check(hint = true, probe = null))
+        assertEquals(HomeCheck.NotHome, EndpointPolicy.check(hint = false, probe = null))
+    }
+
+    @Test
+    fun `endpoint di casa come ultimo tentativo solo se la casa non si è potuta provare`() {
+        assertTrue(EndpointPolicy.lanAsLastResort(hint = true, home = HomeCheck.Unproven))
+        // Prova fatta e fallita: una rete con gli stessi numeri che non è casa, il tentativo non troverebbe nessuno.
+        assertFalse(EndpointPolicy.lanAsLastResort(hint = true, home = HomeCheck.NotHome))
+        // Casa dimostrata: l'endpoint di casa è già il primo (LinkPolicy.order con inside).
+        assertFalse(EndpointPolicy.lanAsLastResort(hint = true, home = HomeCheck.Proven))
+        assertFalse(EndpointPolicy.lanAsLastResort(hint = false, home = HomeCheck.Unproven))
     }
 
     @Test

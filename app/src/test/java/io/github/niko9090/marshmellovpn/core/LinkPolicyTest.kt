@@ -375,4 +375,65 @@ class LinkPolicyTest {
         assertEquals("Collegata", PlanciaText.tileText(TunnelPhase.Up, viaRelay = false))
         assertEquals("Problema", PlanciaText.tileText(TunnelPhase.Error, viaRelay = true))
     }
+
+    /**
+     * La rete del lavoro ha gli stessi numeri della rete di casa (qui 192.168.50.x, come l'endpoint di casa finto): la /24
+     * coincide, ma la prova di casa non risponde. Il relay non deve aspettare un tentativo sull'endpoint di casa.
+     */
+    @Test
+    fun `rete con gli stessi numeri di casa che non è casa - il relay non salta e non aspetta`() {
+        val lanEndpoint = "192.168.50.10:51820"
+        val hint = VpnEndpointChoice.onServerLan(lanEndpoint, listOf("192.168.50.77"))
+        assertTrue(hint)
+        val home = EndpointPolicy.check(hint) { false }
+        assertEquals(HomeCheck.NotHome, home)
+        val work = LinkPolicy.order(
+            inside = home == HomeCheck.Proven, hasLan = true, lanHint = EndpointPolicy.lanAsLastResort(hint, home),
+            relay = true, alwaysRelay = false,
+        )
+        // Pubblico e relay, nient'altro: dopo il relay si torna al pubblico, dopo il pubblico subito al relay.
+        assertEquals(listOf(Public, Relay), work)
+        assertEquals(Relay, LinkPolicy.next(Public, work))
+        assertEquals(Public, LinkPolicy.next(Relay, work))
+        // Fra due tentativi col relay passa solo il tentativo UDP pubblico: 20 s, o 2 minuti dopo tre cambi a vuoto.
+        for (toggles in 0..5) {
+            var mode = Relay
+            var waited = 0L
+            do {
+                mode = LinkPolicy.next(mode, work)
+                if (mode != Relay) waited += LinkPolicy.attemptTimeout(mode, toggles)
+            } while (mode != Relay)
+            assertEquals(LinkPolicy.attemptTimeout(Public, toggles), waited)
+        }
+        // Prima della correzione l'endpoint di casa veniva dopo il relay: ogni giro 20 s o 2 minuti in più.
+        assertEquals(listOf(Public, Relay, Lan), order(hint = true))
+    }
+
+    @Test
+    fun `stessi numeri di casa e prova impossibile - l'endpoint di casa resta l'ultimo tentativo`() {
+        val hint = VpnEndpointChoice.onServerLan("192.168.50.10:51820", listOf("192.168.50.77"))
+        val home = EndpointPolicy.check(hint, probe = null)
+        assertEquals(HomeCheck.Unproven, home)
+        assertEquals(
+            listOf(Public, Relay, Lan),
+            LinkPolicy.order(inside = false, hasLan = true, lanHint = EndpointPolicy.lanAsLastResort(hint, home), relay = true, alwaysRelay = false),
+        )
+        // A casa dimostrata si parte dall'endpoint di casa, come sempre.
+        assertEquals(
+            listOf(Lan, Public, Relay),
+            LinkPolicy.order(inside = true, hasLan = true, lanHint = EndpointPolicy.lanAsLastResort(hint, HomeCheck.Proven), relay = true, alwaysRelay = false),
+        )
+    }
+
+    @Test
+    fun `chiavi nel registro - solo l'inizio delle chiavi pubbliche`() {
+        val phone = WireGuardKeys.generate()
+        val server = WireGuardKeys.generate().publicKey
+        val line = LinkText.keys(phone.publicKey, server)
+        assertEquals("Chiavi pubbliche in uso: telefono ${phone.publicKey.take(6)}…, server ${server.take(6)}….", line)
+        // Mai la chiave privata, e il registro non nasconde niente di una riga così corta.
+        assertFalse(line.contains(phone.privateKey.take(12)))
+        assertEquals(line, LogBook.clean(line))
+        assertEquals("Chiavi pubbliche in uso: telefono non valida, server non valida.", LinkText.keys(null, "corta"))
+    }
 }

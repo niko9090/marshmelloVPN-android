@@ -224,4 +224,47 @@ class WireGuardTest {
         val unknown = TunnelPlan.build(config(), LinkMode.Relay, exit = true, relay = RelayRoute(40123, null))
         assertTrue(VpnExit.hasAllTraffic(unknown.allowedIPs))
     }
+
+    /**
+     * Via HTTPS il tunnel è lo stesso dell'UDP: cambiano solo l'endpoint (il ponte su 127.0.0.1) e, con tutto il
+     * traffico, le reti. Chiave del telefono, chiave del server, indirizzo e keepalive sono gli stessi: se il server non
+     * riconosce gli inizi arrivati dal relay, la chiave del telefono non c'entra.
+     */
+    @Test
+    fun `via HTTPS la stessa chiave dell'UDP - cambiano solo endpoint e reti`() {
+        val base = config()
+        val route = RelayRoute(40123, "203.0.113.5")
+        for (exit in listOf(false, true)) {
+            val udp = TunnelPlan.build(base, LinkMode.Public, exit, relay = null)
+            val viaRelay = TunnelPlan.build(base, LinkMode.Relay, exit, relay = route)
+            assertEquals(udp.copy(endpoint = viaRelay.endpoint, allowedIPs = viaRelay.allowedIPs), viaRelay)
+            val keys = { text: String -> text.lines().filter { it.startsWith("PrivateKey") || it.startsWith("PublicKey") } }
+            assertEquals(2, keys(viaRelay.toWgQuick()).size)
+            assertEquals(keys(udp.toWgQuick()), keys(viaRelay.toWgQuick()))
+        }
+    }
+
+    @Test
+    fun `dopo un cambio di profilo il relay usa la chiave e il server nuovi`() {
+        val oldKey = WireGuardKeys.generate()
+        val profile = VpnProfile(
+            deviceName = "Telefono", address = "10.66.0.7/32", endpoint = "vpn.example.com:51820",
+            lanEndpoint = "192.168.50.10:51820", serverPublicKey = serverKey, dns = "10.66.0.1",
+        )
+        val route = RelayRoute(40123, null)
+        val before = TunnelPlan.build(profile.toConfig(oldKey.privateKey), LinkMode.Relay, exit = false, relay = route)
+        // La riconferma porta un'altra chiave del server e un altro indirizzo; una nuova registrazione, un'altra chiave.
+        val newServer = WireGuardKeys.generate().publicKey
+        val grant = VpnGrant("Telefono", "10.66.0.9/32", newServer, "vpn.example.com:51820", "10.66.0.0/24", "10.66.0.1", 25)
+        val next = (Reconfirm.change(profile, grant) as ProfileChange.Tunnel).profile
+        val newKey = WireGuardKeys.generate()
+        val after = TunnelPlan.build(next.toConfig(newKey.privateKey), LinkMode.Relay, exit = false, relay = route)
+        assertEquals(newKey.privateKey, after.privateKey)
+        assertEquals(newServer, after.peerPublicKey)
+        assertEquals("10.66.0.9/32", after.address)
+        assertEquals("127.0.0.1:40123", after.endpoint)
+        assertTrue(after.toWgQuick().contains("PrivateKey = ${newKey.privateKey}\n"))
+        assertFalse(after.toWgQuick().contains(oldKey.privateKey))
+        assertFalse(before.toWgQuick().contains(newKey.privateKey))
+    }
 }

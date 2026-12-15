@@ -2,6 +2,11 @@
 
 ## Non pubblicata
 
+- **Al lavoro, con una rete che ha gli stessi numeri di quella di casa, il collegamento via HTTPS non aspetta più.**
+  L'endpoint di casa restava l'ultimo tentativo solo per via dei numeri uguali, anche quando la prova di casa aveva
+  appena detto che lì il server di casa non c'è: ogni giro perdeva 20 secondi, poi 2 minuti, su un indirizzo dove non
+  risponde nessuno, prima di tornare al relay. Ora, con la prova fatta e fallita, l'endpoint di casa non si prova
+  (il registro lo dice); resta l'ultimo tentativo solo quando la prova non si può fare.
 - **Il collegamento via HTTPS parte davvero dopo 20 secondi**, anche con l'app chiusa: prima, con l'app dietro, le
   statistiche si guardavano ogni 15 secondi e il cambio partiva solo al giro dopo (33 secondi nell'emulatore); ora il
   controllo cade proprio allo scadere dei 20 secondi (30 col relay).
@@ -13,7 +18,9 @@
   sul collegamento e quelle di WireGuard, senza cavo né adb. Il registro dice anche quale ordine di tentativi sceglie
   all'accensione, quando non c'è altro da provare e perché, i cambi non riusciti, la VPN giù e i nuovi tentativi, e con
   il codice HTTP anche il motivo di un collegamento via HTTPS rifiutato (un firewall con la sua pagina si riconosce).
-  Mai chiavi o token: si tolgono anche se ci finissero per errore.
+  Mai chiavi private o token: si tolgono anche se ci finissero per errore. Delle chiavi pubbliche in uso, del telefono
+  e del server, il registro scrive i primi 6 caratteri, all'accensione e quando la riconferma le cambia: così si
+  confrontano con i peer del server.
 - Un profilo `.conf` con una **PresharedKey** (chiave precondivisa) ora si rifiuta e si dice perché. Prima la chiave si
   toglieva in silenzio: col server che la chiede, il server riceveva gli inizi di handshake ma il telefono scartava ogni
   sua risposta, e la VPN non si collegava mai, nemmeno a casa. I profili di marshmelloVPN non l'hanno mai avuta.
