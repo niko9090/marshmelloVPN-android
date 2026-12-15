@@ -53,8 +53,21 @@ object LinkPolicy {
     /** Una connessione del ponte aperta almeno così a lungo è stata utile anche senza messaggi. */
     const val USEFUL_OPEN_MS = 30_000L
 
-    /** Dopo «server senza relay» (forse un proxy aziendale) si riprova comunque dopo un'ora, o al cambio di rete. */
+    /**
+     * Dopo «server senza relay» (forse un proxy aziendale) con «sempre via HTTPS» si riprova dopo un'ora, o al cambio di
+     * rete: lì il relay si riprende anche con l'UDP che funziona, e ogni prova spegne e riaccende il tunnel.
+     */
     const val RELAY_RETRY_MS = 3_600_000L
+
+    /**
+     * La stessa attesa in automatico: 2 minuti. Lì il relay si prova solo quando WireGuard in UDP non risponde, cioè con
+     * la VPN che comunque non va; restare un'ora solo in UDP dopo un 400 (un proxy, un server che si riavvia) voleva dire
+     * un'ora senza VPN, e con un solo modo nell'ordine nessun cambio possibile.
+     */
+    const val RELAY_RETRY_AUTOMATIC_MS = EndpointPolicy.SLOW_TOGGLE_MS
+
+    /** Ogni controllo delle statistiche parte almeno così dopo la scadenza del tentativo, per essere già oltre. */
+    const val DEADLINE_SLACK_MS = 50L
 
     /**
      * L'ordine dei tentativi.
@@ -138,13 +151,29 @@ object LinkPolicy {
 
     /**
      * Il server non ha risposto al relay: 404, oppure 400 o 426 all'upgrade. Può essere un server vecchio o un proxy
-     * aziendale: il relay non si prova per un'ora o fino al cambio di rete ([relayAvailable]). Gli altri codici (429
+     * aziendale: il relay non si prova per un po' o fino al cambio di rete ([relayAvailable]). Gli altri codici (429
      * occupato, 503 VPN spenta, 502 di Caddy) e gli errori di rete o TLS sono tentativi falliti come gli altri.
      */
     fun serverWithoutRelay(httpCode: Int): Boolean = httpCode == 404 || httpCode == 400 || httpCode == 426
 
-    /** Il relay si può provare: il server non ha risposto 404/400/426 ([unsupportedAt]), o è passata un'ora. */
-    fun relayAvailable(unsupportedAt: Long?, now: Long): Boolean = unsupportedAt == null || now - unsupportedAt >= RELAY_RETRY_MS
+    /**
+     * Il relay si può provare: il server non ha risposto 404/400/426 ([unsupportedAt]), o è passato [retryMs] (un'ora con
+     * «sempre via HTTPS», 2 minuti in automatico: [relayRetryMs]).
+     */
+    fun relayAvailable(unsupportedAt: Long?, now: Long, retryMs: Long = RELAY_RETRY_MS): Boolean =
+        unsupportedAt == null || now - unsupportedAt >= retryMs
+
+    /** Quanto resta escluso il relay dopo un 404/400/426: [RELAY_RETRY_MS] o [RELAY_RETRY_AUTOMATIC_MS]. */
+    fun relayRetryMs(alwaysRelay: Boolean): Long = if (alwaysRelay) RELAY_RETRY_MS else RELAY_RETRY_AUTOMATIC_MS
+
+    /**
+     * Fra quanto guardare di nuovo le statistiche: il passo normale [intervalMs] (2 s con l'app davanti, 15 s dietro), ma
+     * non oltre la scadenza del tentativo in corso senza handshake ([untilDeadlineMs], null se non c'è). Così il cambio di
+     * modo parte allo scadere dei 20 s (30 col relay) anche con l'app dietro, e non al giro dopo (30 s, o 45). Una
+     * scadenza già passata (un solo modo, niente da cambiare) non accorcia niente.
+     */
+    fun pollDelay(intervalMs: Long, untilDeadlineMs: Long?): Long =
+        if (untilDeadlineMs == null || untilDeadlineMs <= 0) intervalMs else minOf(untilDeadlineMs + DEADLINE_SLACK_MS, intervalMs)
 
     /**
      * Il 404/400/426 era arrivato su altre reti locali ([refusedOn], chiave delle reti come nella 1.0.2): si dimentica
@@ -275,6 +304,50 @@ object LinkText {
             if (alwaysRelay) "Tunnel acceso (via HTTPS: «sempre via HTTPS» nelle impostazioni)"
             else "Tunnel acceso (via HTTPS: la rete blocca WireGuard)"
     }
+
+    /** Il nome di un modo nelle righe del registro. */
+    fun name(mode: LinkMode): String = when (mode) {
+        LinkMode.Public -> "UDP pubblico"
+        LinkMode.Lan -> "UDP di casa"
+        LinkMode.Relay -> "via HTTPS"
+    }
+
+    /** All'accensione: l'ordine dei tentativi e, se manca, perché il collegamento via HTTPS non c'è. */
+    fun plan(order: List<LinkMode>, exit: Boolean, relayUrl: String?, relayRefusedCode: Int?): String = buildString {
+        append("Accendo la VPN. Tentativi: ").append(order.joinToString(" → ") { name(it) })
+        append(". Uscita da casa ").append(if (exit) "accesa" else "spenta").append('.')
+        when {
+            relayUrl == null -> append(" Nessun indirizzo per il collegamento via HTTPS.")
+            relayRefusedCode != null -> append(" Via HTTPS escluso per ora: il server ha risposto HTTP $relayRefusedCode.")
+        }
+    }
+
+    /**
+     * Nessuna risposta col modo in uso da [seconds] secondi e nessun altro modo da provare: si resta lì (una riga per
+     * tentativo), e si dice perché manca il collegamento via HTTPS.
+     */
+    fun nothingElse(mode: LinkMode, seconds: Long, relayUrl: String?, relayRefusedCode: Int?): String =
+        "Nessuna risposta (${name(mode)}) da $seconds s e nessun altro collegamento da provare" + when {
+            mode == LinkMode.Relay -> ": il collegamento via HTTPS si riapre da solo."
+            relayUrl == null -> ": manca l'indirizzo del collegamento via HTTPS."
+            relayRefusedCode != null -> ": via HTTPS escluso per ora (il server ha risposto HTTP $relayRefusedCode)."
+            else -> "."
+        }
+
+    /** Un cambio di profilo (modo, rete, uscita) non riuscito. */
+    fun switchFailed(error: String): String = "Cambio del collegamento non riuscito: $error"
+
+    /** La VPN è caduta da sola. */
+    fun lost(text: String, retry: Boolean): String = "La VPN è giù: $text" + if (retry) " Nuovi tentativi fra 30 s, 1, 2 e 5 minuti." else ""
+
+    /** L'accensione non è riuscita. */
+    fun notStarted(error: String): String = "La VPN non si accende: $error"
+
+    /** Spenta da noi: dall'utente («Scollega») o dall'app (importazione, cambio di account). */
+    fun stopped(byUser: Boolean): String = if (byUser) "VPN spenta dall'utente." else "VPN spenta dall'app (per rimetterla su con un altro profilo)."
+
+    const val RETRY = "Nuovo tentativo di accendere la VPN."
+    const val LATE_CLOSE = "Il servizio VPN di prima si è chiuso in ritardo e ha spento il tunnel: lo rimetto su."
 
     /** Un tentativo che comincia. */
     fun trying(mode: LinkMode, relayUrl: String?): String = when (mode) {

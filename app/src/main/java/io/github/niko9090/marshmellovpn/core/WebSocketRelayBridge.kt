@@ -336,7 +336,8 @@ class WebSocketRelayBridge(
                 if (unsupported) notify { listener.onUnsupported(code) }
                 return
             }
-            dropped(if (code != null) "risposta HTTP $code" else (t.message ?: t.javaClass.simpleName))
+            // Col codice anche il motivo: un firewall che risponde con una sua pagina (200, 403) si riconosce nel registro.
+            dropped(if (code != null) "risposta HTTP $code" + (t.message?.let { " ($it)" } ?: "") else (t.message ?: t.javaClass.simpleName))
         }
 
         private fun dropped(reason: String) {

@@ -6,6 +6,7 @@ import android.util.Log
 import io.github.niko9090.marshmellovpn.core.AccountSession
 import io.github.niko9090.marshmellovpn.core.CleartextPolicy
 import io.github.niko9090.marshmellovpn.core.DeviceNames
+import io.github.niko9090.marshmellovpn.core.LogBook
 import io.github.niko9090.marshmellovpn.core.Reconfirm
 import io.github.niko9090.marshmellovpn.core.SyncClient
 import io.github.niko9090.marshmellovpn.core.WireGuardKeys
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.File
 
 /** Tutti i pezzi dell'app, creati una volta per processo. */
 class AppGraph(app: Application) {
@@ -37,7 +39,10 @@ class AppGraph(app: Application) {
     val store = Store(app)
     val notifications = Notifications(app) { store.notificationToken }
     val networks = LocalNetworks(app)
-    val tunnel = TunnelManager(app, store, networks)
+
+    /** Il registro che l'utente può condividere dal menu («Condividi registro»): tunnel, relay e riconferma. */
+    val logBook = LogBook(File(app.filesDir, "registro.txt"))
+    val tunnel = TunnelManager(app, store, networks, logBook)
     val tailscale = TailscaleBridge(app, store, networks)
 
     /** Perché serve di nuovo l'accesso (null = non serve). */
@@ -79,7 +84,10 @@ class AppGraph(app: Application) {
         // Il server ha il telefono nell'account: via la scheda «Registra di nuovo», e la plancia si aggiorna.
         onConfirmed = { poller.phoneRegistered() },
         // Stessa etichetta delle righe del tunnel nel registro di Android (logcat).
-        log = { line -> runCatching { Log.i("marshmelloVPN", line) } },
+        log = { line ->
+            runCatching { Log.i("marshmelloVPN", line) }
+            runCatching { logBook.add(line) }
+        },
     )
 
     fun signInFixed() {

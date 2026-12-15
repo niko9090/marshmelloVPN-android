@@ -2,6 +2,21 @@
 
 ## Non pubblicata
 
+- **Il collegamento via HTTPS parte davvero dopo 20 secondi**, anche con l'app chiusa: prima, con l'app dietro, le
+  statistiche si guardavano ogni 15 secondi e il cambio partiva solo al giro dopo (33 secondi nell'emulatore); ora il
+  controllo cade proprio allo scadere dei 20 secondi (30 col relay).
+- **Un solo «400» dal relay non lascia più il telefono un'ora senza VPN.** Se il server (o un proxy in mezzo) rispondeva
+  404, 400 o 426, il collegamento via HTTPS si escludeva per un'ora; senza endpoint di casa restava un solo modo, l'UDP
+  pubblico, e l'app non cambiava più niente, nemmeno spegnendo e riaccendendo la VPN. In «Collegamento: automatico» ora
+  si riprova dopo 2 minuti (con «Sempre via HTTPS» resta un'ora, perché lì ogni prova spegne un UDP che funziona).
+- **Condividi registro**, nel menu ⋮: manda a chi ti aiuta (posta, chat, «Copia») lo stato della VPN, le righe dell'app
+  sul collegamento e quelle di WireGuard, senza cavo né adb. Il registro dice anche quale ordine di tentativi sceglie
+  all'accensione, quando non c'è altro da provare e perché, i cambi non riusciti, la VPN giù e i nuovi tentativi, e con
+  il codice HTTP anche il motivo di un collegamento via HTTPS rifiutato (un firewall con la sua pagina si riconosce).
+  Mai chiavi o token: si tolgono anche se ci finissero per errore.
+- Un profilo `.conf` con una **PresharedKey** (chiave precondivisa) ora si rifiuta e si dice perché. Prima la chiave si
+  toglieva in silenzio: col server che la chiede, il server riceveva gli inizi di handshake ma il telefono scartava ogni
+  sua risposta, e la VPN non si collegava mai, nemmeno a casa. I profili di marshmelloVPN non l'hanno mai avuta.
 - Se il server non accetta più la password salvata mentre più pezzi di un file viaggiano insieme, l'app tenta un solo
   accesso, non uno per pezzo: così il server non blocca il telefono per troppi accessi sbagliati (5 in 15 minuti), che
   poi fermerebbero anche l'accesso con la password giusta. Con la sessione solo scaduta l'accesso nuovo era già uno.

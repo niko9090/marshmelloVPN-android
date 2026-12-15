@@ -100,6 +100,10 @@ data class WireGuardConfig(
             return Endpoint(host, port)
         }
 
+        /** Un .conf con la chiave precondivisa: l'app non la usa (i profili di marshmelloVPN non ce l'hanno). */
+        const val PRESHARED_KEY = "il profilo ha una PresharedKey (chiave precondivisa), che marshmelloVPN non usa: con lei " +
+            "il server non risponderebbe mai. Chiedi un profilo senza PresharedKey (quelli di marshmelloVPN non ce l'hanno)."
+
         /**
          * Legge un .conf con un [Interface] e un [Peer] (anche le righe LanEndpoint e Relay dei profili di Windows).
          * @throws IllegalArgumentException se la struttura non torna.
@@ -138,7 +142,10 @@ data class WireGuardConfig(
                         persistentKeepalive = value.takeIf { v -> v.isNotEmpty() && v.all { it in '0'..'9' } && v.length <= 5 }?.toInt()
                             ?: throw IllegalArgumentException("PersistentKeepalive non valido: $value"),
                     )
-                    else -> cfg // MTU, PresharedKey e il resto non servono
+                    // L'app non usa la chiave precondivisa: toglierla in silenzio vorrebbe dire un handshake che il server
+                    // non chiude mai (lui la chiede, il telefono non la mette). Meglio dirlo subito, senza ripeterla.
+                    "peer" to "presharedkey" -> if (value.isEmpty()) cfg else throw IllegalArgumentException(PRESHARED_KEY)
+                    else -> cfg // MTU e il resto non servono
                 }
             }
             if (peers == 0) throw IllegalArgumentException("Manca la sezione [Peer].")

@@ -159,6 +159,27 @@ class RdpmConfigFileTest {
     }
 
     @Test
+    fun `conf WireGuard con una chiave precondivisa - rifiutato, non accettato in silenzio`() {
+        // L'app non usa la PresharedKey: prima la toglieva senza dirlo, e col server che la chiede ogni handshake restava a
+        // metà per sempre (il server riceve gli inizi, la sua risposta il telefono la scarta).
+        val key = WireGuardKeys.generate()
+        val psk = WireGuardKeys.generate().privateKey
+        val conf = "[Interface]\nPrivateKey = ${key.privateKey}\nAddress = 10.66.0.9/32\n\n[Peer]\n" +
+            "PublicKey = YW5jaGUtcXVlc3RhLWUtdW5hLWNoaWF2ZS1maW50YSE=\nPresharedKey = $psk\n" +
+            "Endpoint = vpn.example.com:51820\nAllowedIPs = 10.66.0.0/24\n"
+        try {
+            RdpmConfigFile.parse(conf)
+            fail()
+        } catch (e: ConfigFileException) {
+            assertTrue(e.message, e.message!!.contains("PresharedKey"))
+            // Il messaggio non ripete la chiave.
+            assertFalse(e.message, e.message!!.contains(psk))
+        }
+        // Una riga vuota non è una chiave: il file va.
+        assertTrue(RdpmConfigFile.parse(conf.replace("PresharedKey = $psk", "PresharedKey =")).fromWireGuardConf)
+    }
+
+    @Test
     fun `conf WireGuard con chiave sbagliata`() {
         val e = errors("[Interface]\nPrivateKey = x\nAddress = 10.66.0.9/32\n[Peer]\nPublicKey = y\nEndpoint = h:1\nAllowedIPs = 10.66.0.0/24\n")
         assertTrue(e.any { it.startsWith("La chiave privata non è valida") })

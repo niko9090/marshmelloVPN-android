@@ -1,6 +1,8 @@
 package io.github.niko9090.marshmellovpn.ui
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +23,7 @@ import io.github.niko9090.marshmellovpn.core.SyncUnreachableException
 import io.github.niko9090.marshmellovpn.data.ImportResult
 import io.github.niko9090.marshmellovpn.data.NameTakenException
 import io.github.niko9090.marshmellovpn.data.SignInRequest
+import io.github.niko9090.marshmellovpn.vpn.LogShare
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -351,6 +354,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() = work(null) { graph.tunnel.disconnect() }
+
+    /**
+     * «Condividi registro»: il testo si prepara fuori dal thread principale (legge il registro di Android), poi [open]
+     * apre la scelta di Android (posta, chat, «Copia»).
+     */
+    fun shareLog(open: (Intent) -> Unit) {
+        viewModelScope.launch {
+            val text = io { LogShare.report(graph.logBook, graph.tunnel) }
+            try {
+                open(LogShare.intent(text))
+            } catch (_: ActivityNotFoundException) {
+                say("Su questo telefono non c'è un'app per condividere il registro.")
+            }
+        }
+    }
 
     fun setExit(on: Boolean) {
         exitWanted = on

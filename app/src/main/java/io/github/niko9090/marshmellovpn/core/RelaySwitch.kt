@@ -3,8 +3,9 @@ package io.github.niko9090.marshmellovpn.core
 /**
  * Il relay di una sessione dell'app (una per processo, come [io.github.niko9090.marshmellovpn.vpn.TunnelManager]):
  * apre il ponte prima del profilo col relay, fa partire il WebSocket quando il profilo è su, chiude il ponte quando si
- * torna all'UDP e si ricorda se il server non ha risposto al relay (404/400/426): allora non si prova per un'ora o fino
- * al cambio di rete, perché può essere stato un proxy aziendale (documento «VPN via HTTPS», «Server senza relay»).
+ * torna all'UDP e si ricorda se il server non ha risposto al relay (404/400/426): allora non si prova per un po' (un'ora
+ * con «sempre via HTTPS», 2 minuti in automatico) o fino al cambio di rete, perché può essere stato un proxy aziendale
+ * (documento «VPN via HTTPS», «Server senza relay»).
  *
  * Segue le regole dei cambi di profilo della 1.0.2 (R3): se il profilo nuovo non sale, torna quello di prima, e con lui
  * il suo ponte ([rollback]). Va usato col lucchetto dei cambi di profilo; gli avvisi del ponte arrivano dai thread di
@@ -14,7 +15,9 @@ package io.github.niko9090.marshmellovpn.core
  * @param log una riga del registro
  * @param onServerWithoutRelay il server ha risposto 404/400/426 (il codice) al relay in uso: si passa al prossimo modo
  * @param onBroken il ponte in uso si è guastato e chiuso ([RelayBridge.Listener.onBroken]): il tentativo è fallito
- * @param now l'ora, per l'ora di attesa dopo «server senza relay»
+ * @param now l'ora, per l'attesa dopo «server senza relay»
+ * @param retryMs quanto si aspetta dopo «server senza relay» ([LinkPolicy.relayRetryMs]: un'ora con «sempre via
+ *   HTTPS», 2 minuti in automatico)
  */
 class RelaySwitch(
     private val newBridge: (url: String, path: RelayPath, listener: RelayBridge.Listener) -> RelayBridge,
@@ -22,6 +25,7 @@ class RelaySwitch(
     private val onServerWithoutRelay: (httpCode: Int) -> Unit,
     private val onBroken: () -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    private val retryMs: () -> Long = { LinkPolicy.RELAY_RETRY_MS },
 ) {
     private val lock = Any()
 
@@ -37,8 +41,8 @@ class RelaySwitch(
         lateinit var bridge: RelayBridge
     }
 
-    /** Il relay si può provare: il server non ha risposto 404/400/426, o è passata un'ora ([LinkPolicy.relayAvailable]). */
-    val available: Boolean get() = LinkPolicy.relayAvailable(unsupportedAt, now())
+    /** Il relay si può provare: il server non ha risposto 404/400/426, o è passato [retryMs] ([LinkPolicy.relayAvailable]). */
+    val available: Boolean get() = LinkPolicy.relayAvailable(unsupportedAt, now(), retryMs())
 
     /** Il codice dell'ultima risposta 404/400/426, finché vale ([available] falso). */
     val unsupportedCode: Int? get() = if (available) null else lastCode

@@ -168,6 +168,60 @@ class LinkPolicyTest {
     }
 
     @Test
+    fun `server senza relay in automatico - si riprova dopo 2 minuti, con «sempre via HTTPS» dopo un'ora`() {
+        // In automatico il relay si prova solo quando WireGuard in UDP non risponde: allora la VPN non va comunque, e un
+        // solo 400 (un proxy, un server che si riavvia) non deve lasciare il telefono un'ora senza VPN.
+        assertEquals(120_000, LinkPolicy.relayRetryMs(alwaysRelay = false))
+        assertEquals(3_600_000, LinkPolicy.relayRetryMs(alwaysRelay = true))
+        val t = 1_000_000L
+        val auto = LinkPolicy.relayRetryMs(alwaysRelay = false)
+        assertFalse(LinkPolicy.relayAvailable(unsupportedAt = t, now = t + 119_999, retryMs = auto))
+        assertTrue(LinkPolicy.relayAvailable(unsupportedAt = t, now = t + 120_000, retryMs = auto))
+    }
+
+    @Test
+    fun `UDP che non risponde e un 400 dal relay - in automatico non si resta solo in UDP per un'ora`() {
+        // Com'era: dopo il 400 l'ordine restava [pubblico] per un'ora; con un solo modo non si cambia mai, e WireGuard
+        // continuava a bussare in UDP a un server che non risponde (riprodotto nell'emulatore).
+        val retry = LinkPolicy.relayRetryMs(alwaysRelay = false)
+        val refusedAt = 0L
+        var t = 0L
+        while (true) {
+            val order = order(hasLan = false, relay = LinkPolicy.relayAvailable(refusedAt, t, retry))
+            if (LinkPolicy.shouldAdvance(Public, order, false, t, keepalive = true, togglesWithoutHandshake = 3)) break
+            t += 15_000
+            assertTrue("ancora solo in UDP dopo $t ms", t <= 600_000)
+        }
+        assertEquals(120_000, t)
+    }
+
+    @Test
+    fun `UDP che non risponde con l'app dietro - il relay parte allo scadere dei 20 secondi`() {
+        // Con l'app dietro le statistiche si guardano ogni 15 s: senza la scadenza il cambio partiva al giro dei 30 s
+        // (nell'emulatore 33,6 s dal tentativo in UDP).
+        val order = listOf(Public, Relay)
+        var t = 0L
+        var checks = 0
+        while (!LinkPolicy.shouldAdvance(Public, order, handshakeSeen = false, sinceAppliedMs = t, keepalive = true, togglesWithoutHandshake = 0)) {
+            t += LinkPolicy.pollDelay(intervalMs = 15_000, untilDeadlineMs = LinkPolicy.attemptTimeout(Public, 0) - t)
+            checks++
+        }
+        assertTrue("cambio dopo $t ms", t in 20_000..20_500)
+        assertEquals(2, checks)
+    }
+
+    @Test
+    fun `controlli - il passo normale senza una scadenza davanti`() {
+        // Nessuna scadenza (handshake già visto, niente keepalive) o già passata (un solo modo, niente da cambiare).
+        assertEquals(15_000, LinkPolicy.pollDelay(15_000, null))
+        assertEquals(15_000, LinkPolicy.pollDelay(15_000, 0))
+        assertEquals(15_000, LinkPolicy.pollDelay(15_000, -40_000))
+        assertEquals(2_000, LinkPolicy.pollDelay(2_000, 60_000))
+        // Scadenza vicina: si guarda subito dopo.
+        assertTrue(LinkPolicy.pollDelay(15_000, 5_000) in 5_000..5_100)
+    }
+
+    @Test
     fun `ponte - l'attesa riparte da 1 secondo solo dopo una connessione utile`() {
         // Utile: almeno un messaggio binario dal server, oppure aperta da almeno 30 s.
         assertTrue(LinkPolicy.usefulConnection(receivedBinary = true, openMs = 100))

@@ -67,6 +67,7 @@ import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.TransferText
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
+import io.github.niko9090.marshmellovpn.vpn.LogShare
 import io.github.niko9090.marshmellovpn.work.sensitiveClip
 
 /** Cosa è arrivato da un'altra app con «Condividi». */
@@ -204,6 +205,7 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                             DropdownMenuItem(text = { Text("Cambia account…") }, onClick = { menu = false; vm.changingAccount = true })
                             DropdownMenuItem(text = { Text("Importa file di configurazione…") }, onClick = { menu = false; onImport() })
                             DropdownMenuItem(text = { Text("Esci e togli il telefono dalla rete") }, onClick = { menu = false; dialog = HomeDialog.SignOut })
+                            DropdownMenuItem(text = { Text(LogShare.MENU) }, onClick = { menu = false; vm.shareLog { context.startActivity(it) } })
                             DropdownMenuItem(text = { Text("Informazioni") }, onClick = { menu = false; dialog = HomeDialog.Info })
                         }
                     },

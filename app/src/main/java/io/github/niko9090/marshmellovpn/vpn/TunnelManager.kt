@@ -21,6 +21,7 @@ import io.github.niko9090.marshmellovpn.core.LateCloseVerdict
 import io.github.niko9090.marshmellovpn.core.LinkMode
 import io.github.niko9090.marshmellovpn.core.LinkPolicy
 import io.github.niko9090.marshmellovpn.core.LinkText
+import io.github.niko9090.marshmellovpn.core.LogBook
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.RelayHttp
 import io.github.niko9090.marshmellovpn.core.RelayPath
@@ -77,7 +78,13 @@ import java.util.concurrent.ConcurrentHashMap
  * le reti locali (R2) o il server non risponde da 5 minuti. Con «Uscita da casa» manda tutto il traffico al server e
  * prova che Internet risponda. Un nostro cambio di profilo non lascia mai la VPN spenta (R3).
  */
-class TunnelManager(private val context: Context, private val store: Store, private val networks: LocalNetworks) {
+class TunnelManager(
+    private val context: Context,
+    private val store: Store,
+    private val networks: LocalNetworks,
+    /** Il registro che l'utente può condividere ([log] ci scrive ogni riga). */
+    private val logBook: LogBook? = null,
+) {
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -125,6 +132,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** L'ultimo [apply] ha lasciato su il profilo di prima (relay saltato e il tentativo dopo era quello già in uso). */
     private var keptCurrent = false
 
+    /** Il tentativo (il suo [appliedAt]) per cui il registro dice già che non c'è altro da provare. */
+    @Volatile private var stuckNoted = -1L
+
     /** Il DNS delle reti vere del telefono, per i nomi che il client del relay non ha già risolti. */
     private val realNetworksDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = networks.lookupAll(hostname)
@@ -134,8 +144,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     @Volatile private var warnedRelayKey: String? = null
 
     /**
-     * Il relay di questa sessione dell'app: se il server risponde 404/400/426 non si riprova per un'ora o fino al cambio
-     * di rete. Il client cerca i nomi non già risolti col DNS delle reti vere, mai con quello del tunnel.
+     * Il relay di questa sessione dell'app: se il server risponde 404/400/426 non si riprova per un po' (un'ora con «sempre
+     * via HTTPS», 2 minuti in automatico: [LinkPolicy.relayRetryMs]) o fino al cambio di rete. Il client cerca i nomi non
+     * già risolti col DNS delle reti vere, mai con quello del tunnel.
      */
     private val relay = RelaySwitch(
         newBridge = { url, path, listener ->
@@ -144,6 +155,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         log = ::log,
         onServerWithoutRelay = { code -> onServerWithoutRelay(code) },
         onBroken = { onRelayBroken() },
+        retryMs = { LinkPolicy.relayRetryMs(store.relayAlways) },
     )
 
     /** Un handshake da questo istante in poi è una risposta al profilo attuale (preso prima di `setState`). */
@@ -221,6 +233,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 val recent = synchronized(recoveries) { LateClose.recentCount(recoveries, now) }
                 when (LateClose.verdict(now - switchedAt, switchId, recoveredSwitch, recent, permission)) {
                     LateCloseVerdict.Recover -> {
+                        log(LinkText.LATE_CLOSE)
                         recoveredSwitch = switchId
                         synchronized(recoveries) {
                             recoveries.addLast(now)
@@ -241,6 +254,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
                 // «Disconnetti» nelle impostazioni di Android) si dice che cosa controllare; il motivo resta anche nella
                 // schermata, per chi apre l'app più tardi.
                 val notice = VpnStop.closedFromOutside(permissionLost = !permission, foreground = foreground)
+                log(notice.text)
                 store.vpnWanted = false
                 stopPolling()
                 base = null
@@ -339,7 +353,9 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         relayTriedAt = null
         togglesWithoutHandshake = 0
         inside = provenHome(config, locals)
-        val first = order(config).first()
+        val order = order(config)
+        val first = order.first()
+        log(LinkText.plan(order, store.exitWanted, relayUrl, relay.unsupportedCode))
         // La strada del relay (proxy, IPv4) si cerca all'accensione, col tunnel ancora giù, al massimo 3 s e mai sul thread
         // principale: serve subito solo con «sempre via HTTPS», altrimenti si cerca intanto e si tiene per quando servirà.
         if (first == LinkMode.Relay) resolveRelay() else scope.launch { resolveRelay() }
@@ -367,6 +383,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     suspend fun disconnect(byUser: Boolean = true) = withContext(Dispatchers.IO) { mutex.withLock { disconnectLocked(byUser) } }
 
     private fun disconnectLocked(byUser: Boolean) {
+        log(LinkText.stopped(byUser))
         if (byUser) {
             store.vpnWanted = false
             retryJob?.cancel()
@@ -622,6 +639,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             if (exit) startExitCheck(cause)
             return null
         }
+        log(LinkText.switchFailed(error))
         val down = runCatching { backend.getState(tunnel) == Tunnel.State.DOWN }.getOrDefault(true)
         if (down) lost(error)
         return error
@@ -644,6 +662,7 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         _state.value = TunnelSnapshot(TunnelPhase.Error, error = plan.text)
         _exit.value = ExitState.Spenta
         stopExitWatch()
+        log(LinkText.lost(plan.text, plan.retry))
         onProblem(plan.text)
         if (plan.retry) scheduleRetry() else retryJob?.cancel()
     }
@@ -660,13 +679,16 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             for (seconds in listOf(30L, 60L, 120L, 300L)) {
                 delay(seconds * 1_000)
                 // Con la VPN di un'altra app accesa (per esempio Tailscale riacceso) non si riprova: `prepare` le toglierebbe il posto.
-                val error = connectIf { store.vpnWanted && _state.value.phase == TunnelPhase.Error && !foreignVpnNow() }
+                val error = connectIf {
+                    (store.vpnWanted && _state.value.phase == TunnelPhase.Error && !foreignVpnNow()).also { if (it) log(LinkText.RETRY) }
+                }
                 if (error == null) return@launch
             }
         }
     }
 
     private fun fail(message: String): String {
+        log(LinkText.notStarted(message))
         _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
         return message
     }
@@ -686,9 +708,21 @@ class TunnelManager(private val context: Context, private val store: Store, priv
         pollJob = scope.launch {
             while (isActive) {
                 poll()
-                delay(if (foreground) 2_000 else 15_000)
+                // Con l'app dietro ogni 15 s, ma senza saltare la scadenza del tentativo in corso: il relay parte a 20 s,
+                // non al giro dei 30 (prima 33,6 s nell'emulatore).
+                delay(LinkPolicy.pollDelay(if (foreground) 2_000 else 15_000, untilDeadline(System.currentTimeMillis())))
             }
         }
+    }
+
+    /**
+     * Fra quanto scade il tentativo in corso senza handshake ([LinkPolicy.attemptTimeout]); null se non c'è una scadenza:
+     * handshake già visto ([announced]) o niente keepalive (allora il silenzio non vuol dire niente).
+     */
+    private fun untilDeadline(now: Long): Long? {
+        val b = base ?: return null
+        if (announced || b.persistentKeepalive <= 0) return null
+        return appliedAt + LinkPolicy.attemptTimeout(mode, togglesWithoutHandshake) - now
     }
 
     private fun stopPolling() {
@@ -748,7 +782,18 @@ class TunnelManager(private val context: Context, private val store: Store, priv
             startOver -> order.first()
             LinkPolicy.shouldAdvance(current, order, seen, now - observed, keepalive, togglesWithoutHandshake) -> LinkPolicy.next(current, order)
             backToRelay -> LinkMode.Relay
-            else -> return
+            else -> {
+                // Nessuna risposta e niente altro da provare (per esempio il relay escluso dopo un 400): si resta lì, ma il
+                // registro lo dice una volta per tentativo.
+                val waited = now - observed
+                if (!seen && keepalive && order == listOf(current) && stuckNoted != observed &&
+                    waited >= LinkPolicy.attemptTimeout(current, togglesWithoutHandshake)
+                ) {
+                    stuckNoted = observed
+                    log(LinkText.nothingElse(current, waited / 1_000, relayUrl, relay.unsupportedCode))
+                }
+                return
+            }
         }
         // L'IPv4 del server del relay si cerca prima di prendere il lucchetto (può durare fino a 3 s).
         if (target == LinkMode.Relay) resolveRelay()
@@ -804,9 +849,56 @@ class TunnelManager(private val context: Context, private val store: Store, priv
     /** Il proxy di sistema per l'indirizzo del relay (quello che userebbe OkHttp), null se diretto. */
     private fun systemProxy(url: String): Proxy? = RelayPath.proxyFor(url, runCatching { ProxySelector.getDefault() }.getOrNull())
 
-    /** Una riga del registro di Android (logcat), sul collegamento. Mai il contenuto dei pacchetti. */
+    /**
+     * Una riga del registro sul collegamento: nel registro di Android (logcat) e in quello che l'utente può condividere
+     * ([LogBook]). Mai il contenuto dei pacchetti, mai chiavi o token.
+     */
     private fun log(text: String) {
         runCatching { Log.i(LOG_TAG, text) }
+        runCatching { logBook?.add(text) }
+    }
+
+    /**
+     * Lo stato di adesso per il registro da condividere: fase, modo, impostazioni, indirizzo del relay e profilo (senza
+     * chiavi). Si può chiamare da qualsiasi thread.
+     */
+    fun diagnosis(): List<String> {
+        val s = _state.value
+        val now = System.currentTimeMillis()
+        val b = base
+        val profile = store.profile
+        return buildList {
+            val phase = when (s.phase) {
+                TunnelPhase.Off -> "spenta"
+                TunnelPhase.Starting -> "si accende"
+                TunnelPhase.Up -> "accesa"
+                TunnelPhase.Stopping -> "si spegne"
+                TunnelPhase.Error -> "giù per un problema"
+            }
+            add("Stato della VPN: $phase" + if (s.error.isNotEmpty()) " (${s.error})" else "")
+            if (b != null) {
+                add(
+                    "Collegamento in uso: ${LinkText.name(mode)} da ${(now - appliedAt) / 1_000} s; ultimo handshake: " +
+                        (s.lastHandshake?.let { "${(now - it.toEpochMilli()) / 1_000} s fa" } ?: "nessuno") +
+                        "; cambi senza risposta: $togglesWithoutHandshake",
+                )
+            }
+            add(
+                "Impostazioni: collegamento ${if (store.relayAlways) "sempre via HTTPS" else "automatico"}, uscita da casa " +
+                    if (store.exitWanted) "accesa" else "spenta",
+            )
+            add("Via HTTPS: ${relayUrl ?: profile?.let { RelayUrl.forProfile(it, store.serverUrl) } ?: "nessun indirizzo"}" +
+                (relay.unsupportedCode?.let { " (escluso per ora: il server ha risposto HTTP $it)" } ?: ""))
+            if (profile != null) {
+                add(
+                    "Profilo: indirizzo ${profile.address}, endpoint ${profile.endpoint}, endpoint di casa " +
+                        "${profile.lanEndpoint.ifEmpty { "nessuno" }}, keepalive ${profile.persistentKeepalive} s, reti " +
+                        "${profile.allowedIPs}" + if (profile.manual) " (da un file .conf)" else "",
+                )
+            }
+            val locals = networks.current()
+            add("Reti locali (Wi-Fi o cavo): ${locals.size}; casa dimostrata: ${if (inside) "sì" else "no"}")
+        }
     }
 
     /** Un nostro cambio di profilo è finito: da qui partono i 5 secondi di [LateClose], con un numero nuovo. */
