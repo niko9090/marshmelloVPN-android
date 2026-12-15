@@ -1,5 +1,11 @@
 # Novità di marshmelloVPN per Android
 
+## Non pubblicata
+
+- Se il server non accetta più la password salvata mentre più pezzi di un file viaggiano insieme, l'app tenta un solo
+  accesso, non uno per pezzo: così il server non blocca il telefono per troppi accessi sbagliati (5 in 15 minuti), che
+  poi fermerebbero anche l'accesso con la password giusta. Con la sessione solo scaduta l'accesso nuovo era già uno.
+
 ## 1.6.0
 
 **File senza limite di grandezza, a pezzi, con pausa e ripresa**

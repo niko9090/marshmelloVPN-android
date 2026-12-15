@@ -37,6 +37,13 @@ class AccountSession(
     private var cachedInside: SyncClient? = null
     @Volatile private var insideWorkedAt = 0L
     private var cachedAuth: Pair<String, String>? = null // (utente+password) → segreto di accesso
+    /** Quanti nuovi accessi sono finiti, riusciti o no (vedi [renew]). */
+    @Volatile private var renewals = 0L
+    /**
+     * L'errore dell'ultimo nuovo accesso, se non è riuscito, e da dove si chiedeva ([renew] `via`: null per il server
+     * principale). Null se è riuscito.
+     */
+    private var renewFailure: Pair<Exception, String?>? = null
 
     fun client(): SyncClient = synchronized(lock) {
         val url = ServerUrl.normalize(vault.serverUrl)
@@ -97,9 +104,32 @@ class AccountSession(
         }
     }
 
-    /** Nuovo accesso (uno solo anche con più chiamate insieme: chi arriva dopo usa il token appena preso). */
-    fun renew(expired: String?, via: SyncClient? = null): String = synchronized(lock) {
-        vault.token()?.let { if (it != expired) return it }
+    /**
+     * Nuovo accesso, uno solo anche con più chiamate insieme (per esempio i pezzi di un file in parallelo, che trovano
+     * la sessione scaduta nello stesso momento): chi aspettava in fila usa il token appena preso. Se quell'accesso non è
+     * riuscito, chi aspettava riceve lo stesso errore, senza un altro tentativo: con la password rifiutata il server conta
+     * ogni accesso sbagliato, e 5 in 15 minuti bloccano il telefono anche quando poi si accede con quella giusta.
+     */
+    fun renew(expired: String?, via: SyncClient? = null): String {
+        // Letto prima di mettersi in fila: se mentre si aspetta finisce un accesso, il suo esito vale anche qui.
+        val seen = renewals
+        return synchronized(lock) {
+            vault.token()?.let { if (it != expired) return it }
+            val from = via?.baseUrl
+            renewFailure?.let { (error, url) -> if (renewals != seen && url == from) throw error }
+            try {
+                login(via).also { renewFailure = null }
+            } catch (e: Exception) {
+                renewFailure = e to from
+                throw e
+            } finally {
+                renewals++
+            }
+        }
+    }
+
+    /** L'accesso vero e proprio, con la password salvata. Si chiama solo da [renew], con [lock] preso. */
+    private fun login(via: SyncClient?): String {
         val password = vault.password()
         if (password.isNullOrEmpty() || vault.username.isEmpty()) {
             val why = "La password dell'account salvata sul telefono non si legge più: rifai l'accesso."
@@ -127,7 +157,7 @@ class AccountSession(
             throw e
         }
         vault.saveToken(token)
-        token
+        return token
     }
 
     /** Il segreto di accesso, ricordato in memoria per non rifare il calcolo a ogni nuovo accesso. */
@@ -146,6 +176,7 @@ class AccountSession(
     /** Dimentica il segreto in memoria (cambio account, uscita). */
     fun forget() = synchronized(lock) {
         cachedAuth = null
+        renewFailure = null
         cachedClient = null
         cachedInside = null
         insideWorkedAt = 0L

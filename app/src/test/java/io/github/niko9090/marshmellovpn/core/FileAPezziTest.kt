@@ -51,6 +51,8 @@ class FileAPezziTest {
     private val events = LinkedBlockingQueue<TransferEvent>()
     /** Tutti gli eventi, anche quelli che [next] salta. */
     private val seen = CopyOnWriteArrayList<TransferEvent>()
+    /** Quante volte la sessione ha detto che serve di nuovo l'accesso dell'utente. */
+    private val signIns = AtomicInteger()
 
     @Before
     fun setUp() {
@@ -71,16 +73,19 @@ class FileAPezziTest {
     }
 
     private class Vault(override val serverUrl: String) : AccountVault {
+        @Volatile var tok: String? = "tok"
         override val username = "utente"
         override fun password() = "pw"
-        override fun token() = "tok"
-        override fun saveToken(token: String?) {}
+        override fun token() = tok
+        override fun saveToken(token: String?) {
+            tok = token
+        }
     }
 
     private fun engine(): TransferEngine {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scopes += scope
-        val session = AccountSession(Vault(server.url("/").toString()), { "Telefono" }, iterations = 10)
+        val session = AccountSession(Vault(server.url("/").toString()), { "Telefono" }, iterations = 10, onSignInRequired = { signIns.incrementAndGet() })
         return TransferEngine(
             session, platform, scope, Dispatchers.IO, backoff = { 20L }, downloadPartSize = PART.toLong(), onEvent = { events.add(it); seen.add(it) },
         )
@@ -416,6 +421,39 @@ class FileAPezziTest {
         assertArrayEquals(bytes, fake.ready.values.single().bytes)
     }
 
+    @Test
+    fun `sessione scaduta con 8 pezzi insieme - un solo nuovo accesso, poi tutti col token nuovo`() {
+        platform.width = 8
+        fake.expireAfterStart = true
+        fake.unauthorizedTogether = CountDownLatch(8)
+        val (f, bytes) = file(PART * 8)
+        engine().send("PC-UFFICIO", "foto.jpg", f.path)
+        next<TransferEvent.Sent>()
+        assertEquals(8, fake.unauthorized.get())
+        assertEquals(1, fake.logins.get())
+        assertEquals(8, fake.log.count { it.startsWith("PUT ") })
+        assertArrayEquals(bytes, fake.ready.values.single().bytes)
+        assertEquals(0, signIns.get())
+    }
+
+    @Test
+    fun `sessione scaduta e password rifiutata con 8 pezzi insieme - un solo tentativo di accesso`() {
+        platform.width = 8
+        fake.expireAfterStart = true
+        fake.refuseLogin = true
+        fake.unauthorizedTogether = CountDownLatch(8)
+        val (f, _) = file(PART * 8)
+        val e = engine()
+        e.send("PC-UFFICIO", "foto.jpg", f.path)
+        waitUntil(what = "fermo in attesa dell'accesso") { e.views.value.singleOrNull()?.let { it.paused && it.note?.contains("password") == true } == true }
+        Thread.sleep(300)
+        assertEquals(8, fake.unauthorized.get())
+        // Il server conta gli accessi sbagliati (5 in 15 minuti bloccano): uno solo, anche con 8 pezzi in attesa.
+        assertEquals(1, fake.logins.get())
+        assertEquals(1, signIns.get())
+        assertTrue(fake.log.none { it.startsWith("PUT ") })
+    }
+
     // ---------- ricezione ----------
 
     private fun incoming(bytes: ByteArray, name: String = "relazione.pdf"): IncomingFile {
@@ -712,6 +750,17 @@ class FileAPezziTest {
         val held = CountDownLatch(1)
         val release = CountDownLatch(1)
 
+        /** Il token che il server accetta adesso. */
+        @Volatile var token = "tok"
+        /** Appena comincia l'invio la sessione scade: da lì vale solo il token di un nuovo accesso. */
+        @Volatile var expireAfterStart = false
+        /** Il server rifiuta la password salvata (cambiata dal web, per esempio). */
+        @Volatile var refuseLogin = false
+        /** Le risposte 401 partono solo quando ne sono pronte tante quante il conto: i pezzi le ricevono insieme. */
+        @Volatile var unauthorizedTogether: CountDownLatch? = null
+        val unauthorized = AtomicInteger()
+        val logins = AtomicInteger()
+
         private fun json(code: Int, body: String) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
         private fun err(code: Int, error: String, message: String = error) = json(code, """{"error":"$error","message":"$message"}""")
         private fun uploadNotFound() = err(404, "upload_not_found", "Nessun caricamento con questo identificativo da questo PC.")
@@ -737,7 +786,19 @@ class FileAPezziTest {
         }
 
         override fun dispatch(request: RecordedRequest): MockResponse {
-            if (request.getHeader("Authorization") != "Bearer tok") return err(401, "unauthorized")
+            if (request.requestUrl!!.encodedPath == "/v1/login") {
+                logins.incrementAndGet()
+                Thread.sleep(150)
+                return if (refuseLogin) err(401, "invalid_credentials", "Utente o password sbagliati.") else json(200, """{"token":"$token"}""")
+            }
+            if (request.getHeader("Authorization") != "Bearer $token") {
+                unauthorized.incrementAndGet()
+                unauthorizedTogether?.let {
+                    it.countDown()
+                    it.await(5, TimeUnit.SECONDS)
+                }
+                return err(401, "unauthorized")
+            }
             if (request.getHeader("X-Device-Name") != "Telefono") return err(400, "device_unknown")
             val url = request.requestUrl!!
             val seg = url.pathSegments
@@ -756,6 +817,7 @@ class FileAPezziTest {
                             val size = o["size"]!!.jsonPrimitive.long
                             val id = "u" + counter.incrementAndGet()
                             uploads[id] = Upload(o["to"]!!.jsonPrimitive.content, o["name"]!!.jsonPrimitive.content, size)
+                            if (expireAfterStart) token = "nuovo"
                             json(201, """{"id":"$id","partSize":$PART,"parts":${FileParts.count(size, PART.toLong())}}""")
                         }
                     }
