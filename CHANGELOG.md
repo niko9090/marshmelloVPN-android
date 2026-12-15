@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN per Android
 
-## Non pubblicata
+## 1.7.0
 
 - **I file in arrivo si salvano da soli, senza nessuna domanda** (come su Windows e Linux), direttamente nella cartella
   Download (prima in Download/marshmelloVPN: quelli già ricevuti restano lì), senza permessi in più. Prima di Android 10
