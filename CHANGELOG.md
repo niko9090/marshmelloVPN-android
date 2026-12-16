@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN per Android
 
-## Non pubblicata
+## 1.7.2
 
 - **La VPN non si arrende più.** Prima, se cadeva e non tornava su in 4 tentativi (circa 9 minuti), restava spenta con
   «La VPN non si è accesa» finché non premevi «Collega». Ora la riaccende da sola finché non premi «Scollega»: dopo 30
