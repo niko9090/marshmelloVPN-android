@@ -1,5 +1,9 @@
 package io.github.niko9090.marshmellovpn.core
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
 /** Come arrivano i pacchetti WireGuard al server: UDP verso l'endpoint pubblico, UDP verso quello di casa, o via HTTPS. */
 enum class LinkMode {
     /** WireGuard in UDP verso l'endpoint pubblico (`Endpoint`). */
@@ -376,7 +380,40 @@ object LinkText {
             (if (relay) "intanto provo via HTTPS" else "la VPN resta accesa in attesa") + "; riprovo ogni 30 s e a ogni cambio di rete."
 
     /** La VPN è caduta da sola. */
-    fun lost(text: String, retry: Boolean): String = "La VPN è giù: $text" + if (retry) " Nuovi tentativi fra 30 s, 1, 2 e 5 minuti." else ""
+    fun lost(text: String, retry: Boolean): String = "La VPN è giù: $text" + if (retry) " La riaccendo da sola finché non premi «Scollega»." else ""
+
+    /**
+     * Quando arriva il prossimo tentativo: «Riprovo fra 5 minuti (alle 14:36).», con l'ora vera ([at] nel fuso [zone]).
+     * Sotto il minuto in secondi.
+     */
+    fun retryIn(delayMs: Long, at: Instant, zone: ZoneId): String {
+        val seconds = ((delayMs + 999) / 1_000).coerceAtLeast(1)
+        val wait = if (seconds < 60) {
+            if (seconds == 1L) "1 secondo" else "$seconds secondi"
+        } else {
+            val minutes = (seconds + 30) / 60
+            if (minutes == 1L) "1 minuto" else "$minutes minuti"
+        }
+        return "Riprovo fra $wait (alle ${CLOCK.format(at.atZone(zone))})."
+    }
+
+    private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+    /** Un nuovo tentativo che comincia, e perché. */
+    fun retrying(cause: RetryCause): String = "Nuovo tentativo di accendere la VPN (${cause.text})."
+
+    /** Un errore non previsto in un ciclo del tunnel: si scrive e si va avanti. */
+    fun unexpected(e: Throwable): String = "Errore imprevisto nel tunnel (${e.javaClass.simpleName}): continuo."
+
+    /** Il servizio VPN chiuso da Android col permesso ancora nostro e nessun'altra VPN: non è una scelta dell'utente. */
+    const val CLOSED_BY_ANDROID = "Android ha chiuso la VPN (il permesso è ancora di marshmelloVPN)."
+
+    /** La chiave c'è ma il Keystore di Android adesso non la legge: si riprova. */
+    const val KEY_UNREADABLE = "La chiave della VPN adesso non si legge (il sistema di sicurezza di Android non risponde)."
+
+    /** Il profilo da un file .conf senza PersistentKeepalive: per capire se il server risponde serve un keepalive. */
+    fun keepaliveAdded(seconds: Int): String =
+        "Il profilo non ha PersistentKeepalive: uso $seconds secondi per capire se il server risponde (il file non cambia)."
 
     /** L'accensione non è riuscita. */
     fun notStarted(error: String): String = "La VPN non si accende: $error"

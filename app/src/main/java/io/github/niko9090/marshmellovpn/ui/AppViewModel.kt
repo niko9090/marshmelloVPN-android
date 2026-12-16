@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -92,6 +93,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** «Collegamento: sempre via HTTPS» (spento: «automatico»). */
     var relayAlways by mutableStateOf(store.relayAlways)
+        private set
+
+    /** Android lascia lavorare l'app anche per risparmiare batteria (esenzione): si ricontrolla a ogni ritorno nell'app. */
+    var batteryExempt by mutableStateOf(batteryExemptNow())
+        private set
+    var batteryTipDone by mutableStateOf(store.batteryTipDone)
+        private set
+    var alwaysOnTipDone by mutableStateOf(store.alwaysOnTipDone)
         private set
     var followed by mutableStateOf(store.followList().names)
         private set
@@ -323,8 +332,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val error = graph.tunnel.connect()
         if (error != null) {
             say(error)
-            // Non collegata: Tailscale, se l'avevamo spento, si riaccende.
-            graph.tailscale.afterStop(permissionLost = false)
+            // Non collegata per un motivo che non passa (permesso, profilo): Tailscale, se l'avevamo spento, si riaccende.
+            // Se invece si riprova da soli, il posto torna a lui solo dopo 10 minuti di tentativi.
+            if (!graph.tunnel.retrying) graph.tailscale.afterStop(permissionLost = false)
         }
         graph.poller.refreshNow()
     }
@@ -341,6 +351,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** «Collegamento: automatico / sempre via HTTPS»; con la VPN accesa il collegamento si sceglie di nuovo. */
+    /** In caso di dubbio «sì»: meglio non mostrare il riquadro della batteria che mostrarlo per sbaglio. */
+    private fun batteryExemptNow(): Boolean = runCatching {
+        val app = getApplication<Application>()
+        app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName)
+    }.getOrDefault(true)
+
+    /** Il riquadro della batteria chiuso con «Non ora»: non torna più. */
+    fun dismissBatteryTip() {
+        store.batteryTipDone = true
+        batteryTipDone = true
+    }
+
+    /** Il riquadro di «VPN sempre attiva» chiuso («Non ora» o impostazioni aperte): non torna più. */
+    fun dismissAlwaysOnTip() {
+        store.alwaysOnTipDone = true
+        alwaysOnTipDone = true
+    }
+
     fun changeRelayAlways(on: Boolean) {
         relayAlways = on
         viewModelScope.launch {
@@ -374,7 +402,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Si ricontrolla l'esenzione dalla batteria: la finestra di Android che la chiede mette l'app solo in pausa. */
+    fun refreshBatteryExempt() {
+        batteryExempt = batteryExemptNow()
+    }
+
     fun syncExitFromStore() {
+        batteryExempt = batteryExemptNow()
         exitWanted = store.exitWanted
         tailscaleSwap = store.tailscaleSwap
         relayAlways = store.relayAlways

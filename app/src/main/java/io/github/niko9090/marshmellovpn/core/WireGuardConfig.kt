@@ -6,6 +6,13 @@ object VpnDefaults {
     const val SERVER_ADDRESS = "10.66.0.1"
     const val KEEPALIVE = 25
     const val TUNNEL_NAME = "marshmelloVPN"
+
+    /**
+     * Il keepalive con cui gira il tunnel: quello del profilo o, se è 0 (un file .conf senza la riga), [KEEPALIVE].
+     * Senza keepalive un tunnel fermo non manda handshake, e la scelta del modo non saprebbe mai se il server risponde:
+     * resterebbe su UDP per sempre, anche dove WireGuard è bloccato. Il profilo salvato non cambia.
+     */
+    fun keepalive(profileSeconds: Int): Int = if (profileSeconds > 0) profileSeconds else KEEPALIVE
 }
 
 /** Una rete IPv4 con prefisso già letta. */

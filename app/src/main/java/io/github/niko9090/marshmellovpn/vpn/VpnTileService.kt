@@ -9,7 +9,7 @@ import android.service.quicksettings.TileService
 import io.github.niko9090.marshmellovpn.MainActivity
 import io.github.niko9090.marshmellovpn.MarshmelloApp
 import io.github.niko9090.marshmellovpn.core.PlanciaText
-import io.github.niko9090.marshmellovpn.core.TunnelPhase
+import io.github.niko9090.marshmellovpn.core.TunnelSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +29,7 @@ class VpnTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         watch?.cancel()
-        watch = scope.launch { graph.tunnel.state.collectLatest { update(it.phase, it.viaRelay) } }
+        watch = scope.launch { graph.tunnel.state.collectLatest { update(it) } }
     }
 
     override fun onStopListening() {
@@ -43,15 +43,12 @@ class VpnTileService : TileService() {
         super.onDestroy()
     }
 
-    private fun update(phase: TunnelPhase, viaRelay: Boolean) {
+    private fun update(s: TunnelSnapshot) {
         val tile = qsTile ?: return
-        tile.state = when (phase) {
-            TunnelPhase.Up, TunnelPhase.Starting -> Tile.STATE_ACTIVE
-            else -> Tile.STATE_INACTIVE
-        }
+        tile.state = if (PlanciaText.tileActive(s)) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "marshmelloVPN"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = PlanciaText.tileText(phase, viaRelay)
+            tile.subtitle = PlanciaText.tileText(s)
         }
         tile.updateTile()
     }
@@ -60,7 +57,8 @@ class VpnTileService : TileService() {
         super.onClick()
         val g = graph
         // Lo scope dell'app, non quello del riquadro: se Android chiude il riquadro il lavoro non si interrompe.
-        if (g.tunnel.isUp) {
+        // Accesa, o giù con i nuovi tentativi in corso: toccare il riquadro la spegne e ferma i tentativi.
+        if (g.tunnel.isUp || g.tunnel.retrying) {
             g.scope.launch(Dispatchers.IO) { runCatching { g.tunnel.disconnect() } }
             return
         }
@@ -81,11 +79,11 @@ class VpnTileService : TileService() {
                 delay(g.tailscale.remainingWait())
                 g.tunnel.connect()?.let {
                     g.notifications.vpnProblem(it)
-                    g.tailscale.afterStop(permissionLost = false)
+                    if (!g.tunnel.retrying) g.tailscale.afterStop(permissionLost = false)
                 }
             } catch (e: Exception) {
                 g.notifications.vpnProblem(e.message ?: "errore imprevisto")
-                g.tailscale.afterStop(permissionLost = false)
+                if (!g.tunnel.retrying) g.tailscale.afterStop(permissionLost = false)
             }
         }
     }

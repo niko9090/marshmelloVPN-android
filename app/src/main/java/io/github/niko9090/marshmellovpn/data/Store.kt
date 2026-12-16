@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import io.github.niko9090.marshmellovpn.core.AccountVault
 import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.FollowList
+import io.github.niko9090.marshmellovpn.core.KeyRead
 import io.github.niko9090.marshmellovpn.core.KnownPeers
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.TransferRecord
@@ -87,6 +88,9 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
 
     fun privateKey(): String? = box.decrypt(prefs.getString(K_PRIVATE_KEY, null))
 
+    /** La chiave privata distinguendo «non c'è» da «c'è ma adesso il Keystore non la legge» (si riprova). */
+    fun readPrivateKey(): KeyRead = KeyRead.from(prefs.getString(K_PRIVATE_KEY, null)) { box.decryptOrThrow(it) }
+
     @SuppressLint("ApplySharedPref") // la chiave privata deve essere scritta subito
     fun savePrivateKey(key: String?) {
         prefs.edit().putString(K_PRIVATE_KEY, key?.let { box.encrypt(it) }).commit()
@@ -121,6 +125,16 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
     var relayAlways: Boolean
         get() = prefs.getBoolean(K_RELAY_ALWAYS, false)
         set(value) = prefs.edit().putBoolean(K_RELAY_ALWAYS, value).apply()
+
+    /** Il riquadro della batteria nella plancia è stato chiuso con «Non ora» ([io.github.niko9090.marshmellovpn.core.PhoneTips]). */
+    var batteryTipDone: Boolean
+        get() = prefs.getBoolean(K_TIP_BATTERY, false)
+        set(value) = prefs.edit().putBoolean(K_TIP_BATTERY, value).apply()
+
+    /** Il riquadro di «VPN sempre attiva» è stato chiuso (con «Non ora» o aprendo le impostazioni). */
+    var alwaysOnTipDone: Boolean
+        get() = prefs.getBoolean(K_TIP_ALWAYS_ON, false)
+        set(value) = prefs.edit().putBoolean(K_TIP_ALWAYS_ON, value).apply()
 
     /** Tailscale l'abbiamo spento noi con «Collega»: va riacceso al prossimo «Scollega». */
     var tailscalePaused: Boolean
@@ -234,6 +248,8 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
         const val K_TAILSCALE_SWAP = "vpn.scambioTailscale"
         const val K_TAILSCALE_PAUSED = "vpn.tailscaleSpentoDaNoi"
         const val K_RELAY_ALWAYS = "vpn.sempreHttps"
+        const val K_TIP_BATTERY = "plancia.riquadroBatteria"
+        const val K_TIP_ALWAYS_ON = "plancia.riquadroSempreAttiva"
         const val K_HINT_SERVER = "avvio.server"
         const val K_HINT_CODE = "avvio.codice"
         const val K_FOLLOW = "pc.avvisi"

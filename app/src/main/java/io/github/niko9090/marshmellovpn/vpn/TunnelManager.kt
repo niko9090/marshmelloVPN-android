@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
@@ -18,6 +19,7 @@ import io.github.niko9090.marshmellovpn.core.ExitWatch
 import io.github.niko9090.marshmellovpn.core.FoundAddress
 import io.github.niko9090.marshmellovpn.core.HomeCheck
 import io.github.niko9090.marshmellovpn.core.HomeProbe
+import io.github.niko9090.marshmellovpn.core.KeyRead
 import io.github.niko9090.marshmellovpn.core.IpText
 import io.github.niko9090.marshmellovpn.core.LateClose
 import io.github.niko9090.marshmellovpn.core.LateCloseVerdict
@@ -26,11 +28,14 @@ import io.github.niko9090.marshmellovpn.core.LinkPolicy
 import io.github.niko9090.marshmellovpn.core.LinkText
 import io.github.niko9090.marshmellovpn.core.LogBook
 import io.github.niko9090.marshmellovpn.core.PlanciaText
+import io.github.niko9090.marshmellovpn.core.Reconnect
 import io.github.niko9090.marshmellovpn.core.RelayHttp
 import io.github.niko9090.marshmellovpn.core.RelayPath
 import io.github.niko9090.marshmellovpn.core.RelayRoute
 import io.github.niko9090.marshmellovpn.core.RelaySwitch
 import io.github.niko9090.marshmellovpn.core.RelayUrl
+import io.github.niko9090.marshmellovpn.core.RetryCause
+import io.github.niko9090.marshmellovpn.core.Rounds
 import io.github.niko9090.marshmellovpn.core.ServerAddress
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
 import io.github.niko9090.marshmellovpn.core.TunnelPlan
@@ -44,6 +49,7 @@ import io.github.niko9090.marshmellovpn.core.WebSocketRelayBridge
 import io.github.niko9090.marshmellovpn.core.WireGuardConfig
 import io.github.niko9090.marshmellovpn.core.WireGuardKeys
 import io.github.niko9090.marshmellovpn.data.Store
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +80,7 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.Socket
 import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -93,8 +100,33 @@ class TunnelManager(
     private val logBook: LogBook? = null,
 ) {
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Un'eccezione non prevista in un lavoro del tunnel finisce nel registro invece di chiudere l'app (e la VPN). */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + Rounds.handler { log(LinkText.unexpected(it)) })
     private val mutex = Mutex()
+
+    /** I nuovi tentativi di riaccendere la VPN voluta ma giù: mai finiti finché l'utente non preme «Scollega». */
+    private val reconnect = Reconnect()
+
+    /** La sveglia di Android per il prossimo tentativo: suona anche col telefono addormentato. */
+    private val alarm = RetryAlarm(context)
+
+    /** Il problema di adesso, senza la riga «Riprovo fra…» che gli si aggiunge a ogni tentativo andato male. */
+    @Volatile private var problemText = ""
+
+    /** L'ultimo apply() è fallito perché Android non ha dato il permesso VPN (allora non si insiste da soli). */
+    @Volatile private var applyDenied = false
+
+    /** L'ultima accensione non riuscita è un guasto che passa (rete, server, Keystore), non il permesso o il profilo. */
+    @Volatile private var lastFailTemporary = false
+
+    /** Il tentativo in corso ([attempt]): chi arriva mentre gira lo aspetta (per esempio la sveglia di Android). */
+    @Volatile private var attemptJob: Job? = null
+
+    /** Un tentativo «subito» rimandato di qualche secondo per non farne due troppo vicini: al massimo uno. */
+    @Volatile private var soonJob: Job? = null
+
+    /** La riga «uso 25 secondi di keepalive» si scrive una volta, non a ogni tentativo. */
+    @Volatile private var keepaliveNoted = false
 
     private val _state = MutableStateFlow(TunnelSnapshot())
     val state: StateFlow<TunnelSnapshot> = _state.asStateFlow()
@@ -260,7 +292,9 @@ class TunnelManager(
                 val now = System.currentTimeMillis()
                 // Con un'altra VPN già accesa il permesso è suo: allora niente `prepare`, che glielo toglierebbe. Si sa solo
                 // da Android 11; prima la nostra rete appena chiusa sembrerebbe di un'altra app (I-1.0.2-a).
-                val permission = !foreignVpnNow() && runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
+                val foreign = foreignVpnNow()
+                val permissionOurs = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
+                val permission = !foreign && permissionOurs
                 val recent = synchronized(recoveries) { LateClose.recentCount(recoveries, now) }
                 when (LateClose.verdict(now - switchedAt, switchId, recoveredSwitch, recent, permission)) {
                     LateCloseVerdict.Recover -> {
@@ -281,12 +315,19 @@ class TunnelManager(
                     }
                     LateCloseVerdict.Outside -> Unit
                 }
-                // Se il permesso VPN non è più nostro (un'altra app VPN, per esempio Tailscale con «VPN sempre attiva», oppure
-                // «Disconnetti» nelle impostazioni di Android) si dice che cosa controllare; il motivo resta anche nella
-                // schermata, per chi apre l'app più tardi.
-                val notice = VpnStop.closedFromOutside(permissionLost = !permission, foreground = foreground)
+                // Permesso ancora nostro e nessun'altra VPN: non l'ha chiesto nessuno (per esempio il servizio VPN chiuso dal
+                // sistema, o una chiusura tardiva oltre i 5 secondi). È una caduta: la VPN resta voluta e si riaccende.
+                if (VpnStop.closedFromOutsideIsLost(permissionOurs, foreign)) {
+                    lost(LinkText.CLOSED_BY_ANDROID)
+                    return
+                }
+                // Il permesso VPN non è più nostro (un'altra app VPN, per esempio Tailscale con «VPN sempre attiva», oppure
+                // «Disconnetti» nelle impostazioni di Android): si spegne davvero e si dice che cosa controllare; il motivo
+                // resta anche nella schermata, per chi apre l'app più tardi.
+                val notice = VpnStop.closedFromOutside(permissionLost = true, foreground = foreground)
                 log(notice.text)
                 store.vpnWanted = false
+                stopRetrying()
                 stopPolling()
                 base = null
                 appliedConfig = null
@@ -298,7 +339,7 @@ class TunnelManager(
                 stopExitWatch()
                 _notices.tryEmit(notice.text)
                 if (notice.notify) onProblem(notice.text)
-                onStopped(!permission)
+                onStopped(true)
             }
         }
     }
@@ -310,6 +351,9 @@ class TunnelManager(
             onNetworkChanged()
         }
     }
+
+    /** La VPN è giù ma voluta e ci sono nuovi tentativi programmati («Scollega» li ferma). */
+    val retrying: Boolean get() = store.vpnWanted && !isUp && reconnect.isActive
 
     val isUp: Boolean get() = _state.value.phase == TunnelPhase.Up
 
@@ -333,14 +377,120 @@ class TunnelManager(
         foreground = front
     }
 
-    /** Accende il tunnel con il profilo salvato. Restituisce null se va, altrimenti il motivo in italiano. */
-    suspend fun connect(): String? = connectIf { true }
+    /**
+     * Accende il tunnel con il profilo salvato. Restituisce null se va, altrimenti il motivo in italiano. Se non va per
+     * un motivo che non è il permesso o il profilo, la VPN resta voluta e si riprova da soli ([retryAfterFailure]).
+     */
+    suspend fun connect(): String? = connectIf { true }.also { if (it != null && lastFailTemporary) retryAfterFailure() }
 
     /**
      * Accensione automatica (avvio del telefono): non con la VPN di un'altra app già accesa, perché `prepare` le
      * toglierebbe il posto. Restituisce null anche quando non prova.
      */
-    suspend fun connectAutomatic(): String? = connectIf { !foreignVpnNow() }
+    suspend fun connectAutomatic(): String? =
+        connectIf { !isUp && !foreignVpnNow() }.also { if (it != null && lastFailTemporary) retryAfterFailure() }
+
+    /** Accensione chiesta da Android («VPN sempre attiva»): solo se non è già su. */
+    suspend fun connectAlwaysOn(): String? = connectIf { !isUp }.also { if (it != null && lastFailTemporary) retryAfterFailure() }
+
+    /**
+     * Un tentativo di riaccendere la VPN voluta ma giù, per [cause]: all'ora programmata, a un cambio di rete, allo
+     * sblocco dello schermo, all'avvio dell'app o al controllo periodico ([Reconnect.begin] decide se è il momento).
+     * Non lancia mai: un tentativo andato male ne programma un altro.
+     */
+    fun retryNow(cause: RetryCause): Job = scope.launch { attempt(cause) }
+
+    private suspend fun attempt(cause: RetryCause, again: Boolean = true) {
+        if (!store.vpnWanted || !store.setupComplete || isUp) return
+        // Mentre l'utente spegne non si riprova. Mentre si accende sì: il tentativo aspetta il suo turno (mutex), e se
+        // l'accensione riesce non fa niente; la distanza minima evita di ripartire subito dopo.
+        if (_state.value.phase == TunnelPhase.Stopping) return
+        val now = SystemClock.elapsedRealtime()
+        if (!reconnect.begin(cause, now)) {
+            val left = reconnect.gapLeft(cause, now)
+            if (left > 0) {
+                // Troppo vicino all'ultimo tentativo: si rimanda di quel poco (uno solo in attesa).
+                if (soonJob?.isActive != true) soonJob = scope.launch { delay(left); attempt(cause) }
+            } else {
+                // Un tentativo è già in corso: lo si aspetta. Se non è bastato si riprova per questo motivo (la rete può
+                // essere cambiata mentre provava con quella di prima); all'ora programmata basta quello in corso.
+                attemptJob?.join()
+                if (again && cause != RetryCause.Timer) attempt(cause, again = false)
+            }
+            return
+        }
+        attemptJob = currentCoroutineContext()[Job]
+        try {
+            // Tailscale spento da noi: dopo 10 minuti di tentativi andati male il posto torna a lui.
+            if (reconnect.tailscaleDue(store.tailscalePaused, now) && giveBackToTailscale()) return
+            val error = Rounds.guarded({ log(LinkText.unexpected(it)) }) {
+                connectIf {
+                    (store.vpnWanted && !isUp && !foreignVpnNow()).also { if (it) log(LinkText.retrying(cause)) }
+                }
+            }
+            when {
+                isUp || !store.vpnWanted -> Unit
+                // Il permesso VPN o il profilo: riprovare da soli non serve. Si dice cosa fare e si aspetta l'utente (o un
+                // profilo nuovo, o lo sblocco dello schermo).
+                error != null && !lastFailTemporary -> {
+                    stopRetrying()
+                    onProblem(error)
+                }
+                // Non riuscito, o non provato (un'altra VPN accesa): il prossimo tentativo. Lo stato di errore non è mai finale.
+                else -> retryAfterFailure()
+            }
+        } finally {
+            reconnect.done()
+        }
+    }
+
+    /**
+     * Un tentativo (o la caduta stessa) non è andato: con la VPN voluta e giù si programma il prossimo, col timer
+     * dell'app e con la sveglia di Android, e lo stato e la notifica dicono «Riprovo fra N minuti (alle HH:MM)».
+     */
+    private fun retryAfterFailure() {
+        if (!store.vpnWanted || isUp) return
+        val wait = reconnect.failed(SystemClock.elapsedRealtime(), store.tailscalePaused)
+        scheduleRetry(wait)
+        val retry = LinkText.retryIn(wait, Instant.now().plusMillis(wait), ZoneId.systemDefault())
+        val text = (problemText.ifEmpty { _state.value.error }.trim() + " " + retry).trim()
+        log(retry)
+        _state.update { if (it.phase == TunnelPhase.Error || it.phase == TunnelPhase.Off) it.copy(phase = TunnelPhase.Error, error = text, retrying = true) else it }
+        onProblem(text)
+    }
+
+    /** Il prossimo tentativo fra [waitMs]: il timer dell'app (sveglio) e la sveglia di Android (anche addormentato). */
+    private fun scheduleRetry(waitMs: Long) {
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(waitMs)
+            retryNow(RetryCause.Timer)
+        }
+        alarm.set(waitMs)
+    }
+
+    /** Collegata, o spenta dall'utente: niente più tentativi né sveglie. */
+    private fun stopRetrying() {
+        reconnect.stop()
+        retryJob?.cancel()
+        retryJob = null
+        alarm.cancel()
+    }
+
+    /**
+     * Tailscale l'avevamo spento noi e la nostra VPN è giù da 10 minuti di tentativi: si riaccende lui e i nostri
+     * tentativi si fermano. Restituisce false se Tailscale non è stato riacceso (allora si continua a provare).
+     */
+    private fun giveBackToTailscale(): Boolean {
+        if (!onStopped(false)) return false
+        stopRetrying()
+        store.vpnWanted = false
+        problemText = VpnStop.TAILSCALE_BACK
+        _state.value = TunnelSnapshot(TunnelPhase.Error, error = VpnStop.TAILSCALE_BACK)
+        log(LinkText.lost(VpnStop.TAILSCALE_BACK, retry = false))
+        onProblem(VpnStop.TAILSCALE_BACK)
+        return true
+    }
 
     /** Un'altra app ha la VPN accesa (si sa solo da Android 11, vedi [LateClose.foreignVpn]). */
     private fun foreignVpnNow(): Boolean = LateClose.foreignVpn(Build.VERSION.SDK_INT, networks.otherVpnActive())
@@ -349,24 +499,41 @@ class TunnelManager(
     private suspend fun connectIf(condition: () -> Boolean): String? = withContext(Dispatchers.IO) {
         var done = false
         val error = mutex.withLock {
-            if (!condition()) null else connectLocked().also { done = it == null }
+            if (!condition()) null else connectGuarded().also { done = it == null }
         }
         if (done && exitApplied) startExitCheck(ExitCheckCause.Automatic)
         error
     }
 
+    /** [connectLocked], ma un errore imprevisto diventa un guasto che passa (stato «errore», si riprova) e non resta «Starting». */
+    private suspend fun connectGuarded(): String? = try {
+        connectLocked()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log(LinkText.unexpected(e))
+        failTemporary("Errore imprevisto all'accensione (${e.javaClass.simpleName}).")
+    }
+
     private suspend fun connectLocked(): String? {
+        reconnect.attempted(SystemClock.elapsedRealtime())
         val profile = store.profile
-        val key = store.privateKey()
-        if (profile == null || key == null || !profile.isComplete(true)) {
+        val read = store.readPrivateKey()
+        if (profile == null || read == KeyRead.Missing || !profile.isComplete(true)) {
             return fail("Il telefono non è ancora registrato nella VPN.")
         }
+        // La chiave c'è ma il Keystore adesso non la legge: un errore che passa, si riprova (niente «non registrato»).
+        val key = (read as? KeyRead.Ok)?.key ?: return failTemporary(LinkText.KEY_UNREADABLE)
         if (VpnService.prepare(context) != null) {
             return fail(VpnStop.PERMISSION_NEEDED)
         }
-        val config = profile.toConfig(key)
+        val config = tunnelConfig(profile.toConfig(key))
         val problems = config.validate()
         if (problems.isNotEmpty()) return fail(problems.first())
+        if (config.persistentKeepalive != profile.persistentKeepalive && !keepaliveNoted) {
+            keepaliveNoted = true
+            log(LinkText.keepaliveAdded(config.persistentKeepalive))
+        }
         base = config
         // Una chiave Relay non valida non ferma niente: si ignora (una riga nel registro) e vale la regola dopo.
         if (RelayUrl.invalidKey(profile.relay) && warnedRelayKey != profile.relay) {
@@ -403,10 +570,13 @@ class TunnelManager(
         val wait = LateClose.waitBeforeConnect(sinceStop)
         if (wait > 0) Thread.sleep(wait)
         val error = apply(store.exitWanted, first)
-        if (error != null) return fail(error)
+        // Android non ha acceso il tunnel: se non è il permesso, la VPN resta voluta e si riprova da soli.
+        if (error != null) return if (applyDenied) fail(error) else failTemporary(error)
         // Se si chiude lo stesso in ritardo, il rimedio di LateClose lo rimette su invece di dire «spenta da fuori».
         if (LateClose.armsAfterConnect(sinceStop)) markSwitch()
         store.vpnWanted = true
+        stopRetrying()
+        problemText = ""
         _state.value = TunnelSnapshot(
             TunnelPhase.Up, profile.shortAddress, startedAt = Instant.now(),
             usingLan = mode == LinkMode.Lan, viaRelay = mode == LinkMode.Relay, serverMissing = serverMissing,
@@ -423,7 +593,9 @@ class TunnelManager(
         log(LinkText.stopped(byUser))
         if (byUser) {
             store.vpnWanted = false
-            retryJob?.cancel()
+            stopRetrying()
+            problemText = ""
+            onProblem(null)
         }
         stopPolling()
         udpAnswering = false
@@ -553,6 +725,7 @@ class TunnelManager(
     private fun apply(exit: Boolean, requested: LinkMode = mode): String? {
         val b = base ?: return "Profilo mancante."
         keptCurrent = false
+        applyDenied = false
         var next = requested
         // Il nome del server per i modi in UDP si cerca qui, una volta per nome in questo giro ([ServerAddress]): la
         // libreria WireGuard riceve solo l'IP e non usa mai il DNS del processo (la causa di «Non trovo l'indirizzo…»).
@@ -668,6 +841,7 @@ class TunnelManager(
             log(LinkText.trying(next, relayUrl))
             null
         } catch (e: BackendException) {
+            applyDenied = e.reason == BackendException.Reason.VPN_NOT_AUTHORIZED
             explain(e)
         } catch (e: Exception) {
             e.message ?: e.javaClass.simpleName
@@ -732,9 +906,9 @@ class TunnelManager(
     }
 
     /**
-     * Il tunnel è caduto da solo: stato «problema», avviso e nuovi tentativi se l'utente la vuole accesa. Tailscale, se
-     * l'avevamo spento noi, si riaccende: allora niente nuovi tentativi, il posto resta a lui finché l'utente preme
-     * «Collega» ([VpnStop.afterLost]).
+     * Il tunnel è caduto da solo: stato «problema», avviso e nuovi tentativi, per sempre, se l'utente la vuole accesa
+     * ([retryAfterFailure]). Tailscale, se l'avevamo spento noi, si riaccende solo dopo 10 minuti di tentativi andati
+     * male ([giveBackToTailscale]); subito solo se la VPN non era più voluta ([VpnStop.afterLost]).
      */
     private fun lost(reason: String) {
         stopPolling()
@@ -745,41 +919,42 @@ class TunnelManager(
         appliedPlan = null
         appliedRelayPath = null
         relay.stop()
-        val plan = VpnStop.afterLost(reason, tailscaleRestored = onStopped(false), wanted = store.vpnWanted)
+        // Tailscale, se l'avevamo spento noi, non si riaccende subito: prima si riprova la nostra VPN, e il posto torna a
+        // lui solo dopo 10 minuti di tentativi andati male ([giveBackToTailscale]).
+        val wanted = store.vpnWanted
+        val plan = VpnStop.afterLost(reason, tailscaleRestored = !wanted && onStopped(false), wanted = wanted)
+        reconnect.attempted(SystemClock.elapsedRealtime())
         if (store.vpnWanted != plan.wanted) store.vpnWanted = plan.wanted
+        problemText = plan.text
         _state.value = TunnelSnapshot(TunnelPhase.Error, error = plan.text)
         _exit.value = ExitState.Spenta
         stopExitWatch()
         log(LinkText.lost(plan.text, plan.retry))
-        onProblem(plan.text)
-        if (plan.retry) scheduleRetry() else retryJob?.cancel()
-    }
-
-    /** Dopo un'accensione automatica non riuscita (avvio del telefono): nuovi tentativi se la VPN è voluta. */
-    fun retryLater() {
-        if (store.vpnWanted && _state.value.phase == TunnelPhase.Error) scheduleRetry()
-    }
-
-    /** Riprova ad accendere dopo 30 s, 1, 2 e 5 minuti, finché l'utente la vuole accesa e non si è già riaccesa. */
-    private fun scheduleRetry() {
-        retryJob?.cancel()
-        retryJob = scope.launch {
-            for (seconds in listOf(30L, 60L, 120L, 300L)) {
-                delay(seconds * 1_000)
-                // Con la VPN di un'altra app accesa (per esempio Tailscale riacceso) non si riprova: `prepare` le toglierebbe il posto.
-                val error = connectIf {
-                    (store.vpnWanted && _state.value.phase == TunnelPhase.Error && !foreignVpnNow()).also { if (it) log(LinkText.RETRY) }
-                }
-                if (error == null) return@launch
-            }
+        if (plan.retry) {
+            retryAfterFailure()
+        } else {
+            stopRetrying()
+            onProblem(plan.text)
         }
     }
 
     private fun fail(message: String): String {
         log(LinkText.notStarted(message))
+        lastFailTemporary = false
+        problemText = message
         _state.value = TunnelSnapshot(TunnelPhase.Error, error = message)
         return message
     }
+
+    /** Un'accensione non riuscita per un motivo che passa (non il permesso, non il profilo): la VPN resta voluta. */
+    private fun failTemporary(message: String): String {
+        store.vpnWanted = true
+        return fail(message).also { lastFailTemporary = true }
+    }
+
+    /** Il profilo da far girare: quello salvato, col keepalive di riserva se il profilo ne ha 0 ([VpnDefaults.keepalive]). */
+    private fun tunnelConfig(config: WireGuardConfig): WireGuardConfig =
+        config.copy(persistentKeepalive = VpnDefaults.keepalive(config.persistentKeepalive))
 
     private fun explain(e: BackendException): String = when (e.reason) {
         BackendException.Reason.VPN_NOT_AUTHORIZED -> "Android non ha dato il permesso VPN a marshmelloVPN."
@@ -795,7 +970,8 @@ class TunnelManager(
         pollJob?.cancel()
         pollJob = scope.launch {
             while (isActive) {
-                poll()
+                // Un giro andato male si scrive nel registro e il ciclo continua.
+                Rounds.guarded({ log(LinkText.unexpected(it)) }) { poll() }
                 // Con l'app dietro ogni 15 s, ma senza saltare la scadenza del tentativo in corso: il relay parte a 20 s,
                 // non al giro dei 30 (prima 33,6 s nell'emulatore).
                 delay(LinkPolicy.pollDelay(if (foreground) 2_000 else 15_000, untilDeadline(System.currentTimeMillis())))
@@ -1077,7 +1253,11 @@ class TunnelManager(
      * si dimentica; a VPN spenta lo fa l'accensione dopo ([LinkPolicy.forgetRefusal]).
      */
     private fun onNetworkChanged() {
-        if (!isUp) return
+        if (!isUp) {
+            // VPN voluta ma giù: la rete nuova (o tornata) è un buon momento per riprovare subito.
+            if (Reconnect.retryOnNetworkChange(isUp, store.vpnWanted)) retryNow(RetryCause.Network)
+            return
+        }
         networkJob?.cancel()
         val wait = LinkPolicy.networkDelay(mode)
         networkJob = scope.launch {
@@ -1161,14 +1341,13 @@ class TunnelManager(
     /**
      * La riconferma ([io.github.niko9090.marshmellovpn.core.Reconfirm]) ha salvato un profilo che cambia il tunnel: di
      * solito un altro indirizzo del telefono, dato dalla plancia del server. Con la VPN spenta l'accensione dopo legge il
-     * profilo; se è giù per un problema e la si vuole accesa, i nuovi tentativi ripartono da capo col profilo nuovo (il
-     * primo dopo 30 secondi, [retryLater]). Con la VPN accesa il tunnel si rimette su col profilo nuovo nello stesso modo
+     * profilo; se è giù per un problema e la si vuole accesa, si prova subito col profilo nuovo ([retryNow]). Con la VPN accesa il tunnel si rimette su col profilo nuovo nello stesso modo
      * (UDP pubblico, di casa o relay) e, se non sale, torna quello di prima (R3). L'indirizzo del server nella sua rete
      * resta quello in uso: se intanto è cambiato anche lui, dopo ci pensa [serverLanChanged] con la sua prova di casa.
      */
     fun profileChanged() {
         if (!isUp) {
-            retryLater()
+            if (store.vpnWanted) retryNow(RetryCause.Changed)
             return
         }
         profileJob?.cancel()
@@ -1180,7 +1359,7 @@ class TunnelManager(
                 val profile = store.profile ?: return@withLock
                 val key = store.privateKey() ?: return@withLock
                 if (profile.manual || !profile.isComplete(true)) return@withLock
-                val next = profile.toConfig(key).copy(lanEndpoint = old.lanEndpoint)
+                val next = tunnelConfig(profile.toConfig(key)).copy(lanEndpoint = old.lanEndpoint)
                 if (next.validate().isNotEmpty()) return@withLock
                 if (profile.lanEndpoint != old.lanEndpoint) lan = profile.lanEndpoint
                 // Intanto il tunnel è stato riacceso (l'accensione ha già letto il profilo nuovo): niente da fare.

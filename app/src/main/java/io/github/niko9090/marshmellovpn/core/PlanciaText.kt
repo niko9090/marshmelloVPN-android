@@ -32,6 +32,8 @@ data class TunnelSnapshot(
     val viaRelay: Boolean = false,
     /** Il nome del server non si trova ([ServerAddress]): la VPN resta accesa in attesa e riprova. */
     val serverMissing: Boolean = false,
+    /** La VPN è giù ma voluta: ci sono nuovi tentativi programmati ([Reconnect]); «Scollega» li ferma. */
+    val retrying: Boolean = false,
 )
 
 /** Lo stato della VPN come lo legge l'utente. */
@@ -88,9 +90,15 @@ object PlanciaText {
     private fun missing(state: VpnState, s: TunnelSnapshot): Boolean =
         s.phase == TunnelPhase.Up && s.serverMissing && state != VpnState.Collegata
 
+    /** La VPN è giù e riprova da sola ([TunnelSnapshot.retrying]). */
+    const val RETRYING_TITLE = "La VPN è giù, riprovo"
+
     /** Il titolo per [s]: «non trovo il server, riprovo» quando serve, altrimenti come [title] con «via HTTPS». */
-    fun title(state: VpnState, s: TunnelSnapshot): String =
-        if (missing(state, s)) SERVER_MISSING_TITLE else title(state, s.viaRelay)
+    fun title(state: VpnState, s: TunnelSnapshot): String = when {
+        missing(state, s) -> SERVER_MISSING_TITLE
+        s.phase == TunnelPhase.Error && s.retrying -> RETRYING_TITLE
+        else -> title(state, s.viaRelay)
+    }
 
     /** Il titolo con «via HTTPS» quando il relay è in uso (collegata o mentre si collega). */
     fun title(state: VpnState, viaRelay: Boolean): String = when {
@@ -107,6 +115,13 @@ object PlanciaText {
         else -> ""
     }
 
+    /** Il sottotitolo del riquadro con i nuovi tentativi in corso: «Riprovo…». */
+    fun tileText(s: TunnelSnapshot): String = if (s.phase == TunnelPhase.Error && s.retrying) "Riprovo…" else tileText(s.phase, s.viaRelay)
+
+    /** Il riquadro è «acceso»: collegata, si collega, o giù ma con i nuovi tentativi (toccarlo li ferma). */
+    fun tileActive(s: TunnelSnapshot): Boolean =
+        s.phase == TunnelPhase.Up || s.phase == TunnelPhase.Starting || (s.phase == TunnelPhase.Error && s.retrying)
+
     /** Il sottotitolo del riquadro nelle impostazioni rapide. */
     fun tileText(phase: TunnelPhase, viaRelay: Boolean): String = when (phase) {
         TunnelPhase.Up -> if (viaRelay) "Collegata via HTTPS" else "Collegata"
@@ -115,6 +130,13 @@ object PlanciaText {
         TunnelPhase.Error -> "Problema"
         TunnelPhase.Off -> "Spenta"
     }
+
+    /** Testo del pulsante grande: con i nuovi tentativi in corso «Scollega», che li ferma. */
+    fun buttonText(s: TunnelSnapshot): String =
+        if (s.phase == TunnelPhase.Error && s.retrying) "Scollega" else buttonText(s.phase)
+
+    /** Il pulsante grande spegne (e ferma i nuovi tentativi) invece di accendere. */
+    fun toggleStops(s: TunnelSnapshot): Boolean = s.phase == TunnelPhase.Up || (s.phase == TunnelPhase.Error && s.retrying)
 
     /** Testo del pulsante grande. */
     fun buttonText(phase: TunnelPhase): String = when (phase) {

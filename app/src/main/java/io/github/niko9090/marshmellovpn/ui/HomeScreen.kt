@@ -3,6 +3,8 @@ package io.github.niko9090.marshmellovpn.ui
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.provider.Settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +41,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.niko9090.marshmellovpn.BuildConfig
 import io.github.niko9090.marshmellovpn.core.AppInfo
 import io.github.niko9090.marshmellovpn.core.DashboardModel
@@ -62,6 +66,7 @@ import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
+import io.github.niko9090.marshmellovpn.core.PhoneTips
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
@@ -107,6 +112,11 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    // Di ritorno dalla finestra «Consenti» della batteria (l'app era solo in pausa): il riquadro sparisce se ora c'è.
+    LifecycleResumeEffect(Unit) {
+        vm.refreshBatteryExempt()
+        onPauseOrDispose { }
+    }
 
     var dialog by remember { mutableStateOf<HomeDialog?>(null) }
     var selected by remember { mutableStateOf<DashboardRow?>(null) }
@@ -244,10 +254,44 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                     }
                 }
             }
+            // Per tenere la VPN sempre accesa sui telefoni che chiudono le app (Samsung in testa): uno alla volta,
+            // «Non ora» li chiude per sempre.
+            val setupDone = vm.graph.store.setupComplete
+            val batteryTip = PhoneTips.showBattery(setupDone, vm.batteryExempt, vm.batteryTipDone)
+            if (batteryTip) {
+                item {
+                    TipCard(
+                        PhoneTips.BATTERY_TITLE, PhoneTips.BATTERY_TEXT, PhoneTips.BATTERY_BUTTON,
+                        onAction = {
+                            safely("le impostazioni della batteria") {
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")),
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                        },
+                        onNotNow = { vm.dismissBatteryTip() },
+                    )
+                }
+            } else if (PhoneTips.showAlwaysOn(setupDone, batteryTip, vm.alwaysOnTipDone)) {
+                item {
+                    TipCard(
+                        PhoneTips.ALWAYS_ON_TITLE, PhoneTips.ALWAYS_ON_TEXT, PhoneTips.ALWAYS_ON_BUTTON,
+                        onAction = {
+                            safely("le impostazioni VPN") { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                            vm.dismissAlwaysOnTip()
+                        },
+                        onNotNow = { vm.dismissAlwaysOnTip() },
+                    )
+                }
+            }
             item {
                 VpnCard(
                     snapshot, exit, vm.exitWanted,
-                    onToggle = { if (vpnUp) vm.disconnect() else onConnect() },
+                    onToggle = { if (PlanciaText.toggleStops(snapshot)) vm.disconnect() else onConnect() },
                     onExit = { vm.setExit(it) },
                     tailscaleInstalled = vm.tailscaleInstalled,
                     tailscaleSwap = vm.tailscaleSwap,
@@ -450,3 +494,18 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
 }
 
 private const val VpnTextMessage64K = 64 * 1024
+
+/** Un consiglio nella plancia con un pulsante per farlo e «Non ora» per chiuderlo ([PhoneTips]). */
+@Composable
+private fun TipCard(title: String, text: String, action: String, onAction: () -> Unit, onNotNow: () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.padding(14.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(text, modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAction) { Text(action) }
+                TextButton(onClick = onNotNow) { Text(PhoneTips.NOT_NOW) }
+            }
+        }
+    }
+}

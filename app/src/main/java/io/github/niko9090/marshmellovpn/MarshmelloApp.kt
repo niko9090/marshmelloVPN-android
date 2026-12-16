@@ -1,6 +1,10 @@
 package io.github.niko9090.marshmellovpn
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.util.Log
 import io.github.niko9090.marshmellovpn.core.AccountSession
@@ -8,6 +12,7 @@ import io.github.niko9090.marshmellovpn.core.CleartextPolicy
 import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.Doh
 import io.github.niko9090.marshmellovpn.core.FileAddressMemory
+import io.github.niko9090.marshmellovpn.core.RetryCause
 import io.github.niko9090.marshmellovpn.core.LogBook
 import io.github.niko9090.marshmellovpn.core.Reconfirm
 import io.github.niko9090.marshmellovpn.core.ServerAddress
@@ -38,7 +43,7 @@ import java.io.File
 import java.net.InetAddress
 
 /** Tutti i pezzi dell'app, creati una volta per processo. */
-class AppGraph(app: Application) {
+class AppGraph(private val app: Application) {
     /** Un errore imprevisto in un lavoro di fondo non deve chiudere l'app (e con lei la VPN). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> })
     val store = Store(app)
@@ -148,17 +153,33 @@ class AppGraph(app: Application) {
         // La riconferma gira finché la VPN è voluta (ogni fase tranne spenta e «mi scollego»); ogni giro va su
         // Dispatchers.IO, mai sul thread principale.
         scope.launch { reconfirm.whileWanted(tunnel.state.map { it.phase }) }
-        // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato.
+        // Android accende la VPN da solo («VPN sempre attiva»): uso il profilo salvato. Se non va, i nuovi tentativi
+        // partono da soli (connectAlwaysOn) e la notifica lo dice.
         TunnelManager.setAlwaysOnHandler {
             scope.launch(Dispatchers.IO) {
                 if (store.setupComplete && !tunnel.isUp) {
-                    tunnel.connect()?.let {
-                        notifications.vpnProblem(it)
-                        tunnel.retryLater()
-                    }
+                    tunnel.connectAlwaysOn()?.let { if (!tunnel.retrying) notifications.vpnProblem(it) }
                 }
             }
         }
+        // Lo schermo sbloccato: se la VPN è voluta ma giù, un tentativo subito (Android lo manda solo a chi si registra
+        // mentre l'app gira; con l'app chiusa ci pensano la sveglia e l'avvio dell'app).
+        runCatching {
+            val unlock = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (intent.action == Intent.ACTION_USER_PRESENT) tunnel.retryNow(RetryCause.Unlock)
+                }
+            }
+            val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.registerReceiver(unlock, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                app.registerReceiver(unlock, filter)
+            }
+        }
+        // L'app si è appena avviata (anche da sola, per esempio dopo che Android l'ha chiusa): con la VPN voluta ma giù
+        // si prova subito a riaccenderla.
+        tunnel.retryNow(RetryCause.ProcessStart)
     }
 }
 

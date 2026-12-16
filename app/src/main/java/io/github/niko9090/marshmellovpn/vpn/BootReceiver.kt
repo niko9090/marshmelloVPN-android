@@ -19,10 +19,10 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         graph.scope.launch(Dispatchers.IO) {
             try {
-                // Appena acceso il telefono spesso la rete non c'è ancora: se non va, si riprova da soli più tardi.
+                // Appena acceso il telefono spesso la rete non c'è ancora: se non va, i nuovi tentativi partono da soli
+                // (connectAutomatic) e la notifica dice quando; per il permesso o il profilo la notifica dice cosa fare.
                 graph.tunnel.connectAutomatic()?.let {
-                    graph.notifications.vpnProblem(it)
-                    graph.tunnel.retryLater()
+                    if (!graph.tunnel.retrying) graph.notifications.vpnProblem(it)
                 }
             } catch (_: Exception) {
             } finally {

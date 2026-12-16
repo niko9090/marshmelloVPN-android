@@ -206,6 +206,8 @@ class Notifications(private val context: Context, private val token: () -> Strin
             ID_VPN,
             base(CH_VPN).setContentTitle("Problema con la VPN").setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                // Si aggiorna a ogni nuovo tentativo («Riprovo fra…»): suona solo la prima volta.
+                .setOnlyAlertOnce(true)
                 .setContentIntent(activity(Intent.ACTION_MAIN, null, ID_VPN)),
         )
     }

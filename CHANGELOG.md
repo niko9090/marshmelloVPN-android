@@ -1,5 +1,44 @@
 # Novità di marshmelloVPN per Android
 
+## Non pubblicata
+
+- **La VPN non si arrende più.** Prima, se cadeva e non tornava su in 4 tentativi (circa 9 minuti), restava spenta con
+  «La VPN non si è accesa» finché non premevi «Collega». Ora la riaccende da sola finché non premi «Scollega»: dopo 30
+  secondi, 1, 2 e 5 minuti, poi ogni 5 minuti per sempre. In più prova subito:
+  - quando cambia la rete (per esempio esci dal Wi-Fi del lavoro e passi ai dati mobili);
+  - quando sblocchi il telefono;
+  - quando l'app riparte, anche da sola;
+  - al controllo periodico dell'app (circa ogni 15 minuti).
+  La plancia dice «La VPN è giù, riprovo» e il pulsante diventa «Scollega», che ferma i tentativi; anche il riquadro
+  nelle impostazioni rapide resta acceso e toccato la spegne. La notifica dice quando arriva il prossimo tentativo,
+  «Riprovo fra 5 minuti (alle 14:36)», e suona solo la prima volta.
+- **Anche col telefono in tasca.** Con lo schermo spento il telefono dorme e il timer dell'app si ferma: ora c'è una
+  sveglia di Android per ogni tentativo, che riapre l'app se il telefono l'aveva chiusa. Nel sonno profondo Android la
+  può spostare di qualche minuto.
+- **Android che chiude la VPN non la spegne più per sempre.** Se il servizio VPN si chiudeva da solo, col permesso
+  ancora di marshmelloVPN e nessun'altra VPN accesa, l'app la considerava «spenta da fuori» e non la voleva più. Ora è
+  una caduta come le altre e si riaccende. Si spegne davvero solo se il permesso VPN passa a un'altra app (o lo togli con
+  «Disconnetti» nelle impostazioni di Android).
+- **«Collega», il riquadro rapido e «VPN sempre attiva» non mollano al primo errore.** Se l'accensione non riesce per un
+  motivo che passa (rete, server, Android che non apre il tunnel), la VPN resta voluta e partono i nuovi tentativi.
+  Solo il permesso VPN mancante o il profilo mancante aspettano te.
+- **Tailscale aspetta 10 minuti.** Con lo scambio automatico, alla caduta della VPN Tailscale si riaccendeva subito e
+  prendeva il posto. Ora prima si riprova marshmelloVPN; Tailscale si riaccende solo dopo 10 minuti di tentativi andati
+  male (il messaggio è quello di prima).
+- **Due riquadri per i telefoni che chiudono le app** (Samsung in testa), una volta sola nella plancia:
+  - «Non lasciare che il telefono spenga la VPN», con «Consenti»: apre la domanda di Android per non fermare l'app per
+    risparmiare batteria. Non compare se il permesso c'è già.
+  - Poi «VPN sempre attiva», con «Apri le impostazioni»: spiega di attivarla per marshmelloVPN e di lasciare spento
+    «Blocca connessioni senza VPN» (altrimenti senza VPN il telefono resta senza Internet).
+  «Non ora» li chiude per sempre.
+- **Profili senza PersistentKeepalive.** Un file .conf senza quella riga ora gira con 25 secondi: senza, la VPN non
+  capiva mai se il server rispondeva e restava su UDP anche dove WireGuard è bloccato, senza passare a «via HTTPS». Il
+  file non cambia; nel registro una riga lo dice.
+- **La chiave che per un momento non si legge non dice più «non registrato».** Se il sistema di sicurezza di Android
+  (Keystore) non risponde, per esempio subito dopo l'accensione del telefono, l'app lo dice e riprova, invece di
+  scrivere «Il telefono non è ancora registrato nella VPN».
+- Un errore imprevisto in un controllo del tunnel finisce nel registro e il controllo continua, invece di fermarsi.
+
 ## 1.7.1
 
 - **«Non trovo l'indirizzo del server della VPN» non spegne più la VPN.** Il nome del server lo cercava la libreria

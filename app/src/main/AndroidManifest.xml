@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Il riquadro della plancia che chiede di non fermare l'app per risparmiare batteria (la VPN resta accesa). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Da Android 12 gli aggiornamenti dell'app installata da sé stessa possono non chiedere la conferma. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
@@ -129,6 +131,11 @@
 
         <receiver
             android:name=".work.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- La sveglia del prossimo tentativo di riaccendere la VPN (anche col telefono addormentato). -->
+        <receiver
+            android:name=".vpn.RetryAlarmReceiver"
             android:exported="false" />
 
         <receiver

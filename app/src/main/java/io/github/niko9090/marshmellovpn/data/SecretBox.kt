@@ -41,13 +41,18 @@ class SecretBox(private val alias: String = "marshmellovpn-segreti") {
     fun decrypt(stored: String?): String? {
         if (stored.isNullOrEmpty()) return null
         return try {
-            val (iv, data) = stored.split(':', limit = 2).let { it[0] to it[1] }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, unb64(iv)))
-            String(cipher.doFinal(unb64(data)), Charsets.UTF_8)
+            decryptOrThrow(stored)
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Come [decrypt], ma un errore del Keystore (o dati rovinati) arriva come eccezione: chi chiama sa che c'era. */
+    fun decryptOrThrow(stored: String): String {
+        val (iv, data) = stored.split(':', limit = 2).let { it[0] to it[1] }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, unb64(iv)))
+        return String(cipher.doFinal(unb64(data)), Charsets.UTF_8)
     }
 
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)

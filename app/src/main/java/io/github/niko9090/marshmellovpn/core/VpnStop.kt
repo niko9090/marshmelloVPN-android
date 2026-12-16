@@ -42,7 +42,18 @@ object VpnStop {
     fun closedFromOutside(permissionLost: Boolean, foreground: Boolean): StopNotice =
         StopNotice(if (permissionLost) PERMISSION_LOST else STOPPED_OUTSIDE, notify = !foreground)
 
-    /** Il tunnel è caduto da solo e Tailscale, che avevamo spento noi, è stato appena riacceso. */
+    /**
+     * Il tunnel si è chiuso senza un nostro cambio. Se il permesso VPN è ancora nostro ([permissionOurs]: `prepare`
+     * restituisce null) e nessun'altra app ha una VPN accesa ([foreignVpn]), non l'ha chiesto nessuno: è una caduta come
+     * le altre, la VPN resta voluta e si riaccende da sola. Solo col permesso passato a un'altra app (o tolto con
+     * «Disconnetti» nelle impostazioni di Android) si spegne davvero.
+     */
+    fun closedFromOutsideIsLost(permissionOurs: Boolean, foreignVpn: Boolean): Boolean = permissionOurs && !foreignVpn
+
+    /**
+     * Il tunnel è caduto da solo e Tailscale, che avevamo spento noi, è stato riacceso: succede solo dopo
+     * [Reconnect.TAILSCALE_AFTER_MS] di tentativi andati male (prima si riprova la nostra VPN).
+     */
     const val TAILSCALE_BACK = "La VPN di casa non risponde: ho riacceso Tailscale. Premi «Collega» per riprovare."
 
     /**

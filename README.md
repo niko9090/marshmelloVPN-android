@@ -80,11 +80,18 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
   un cambio di rete invece non si spegne mai da sola (il traffico non esce dal Wi-Fi del momento senza che tu lo sappia):
   se Internet non risponde, per esempio per il portale di accesso del Wi-Fi di un bar, dice «Internet non
   raggiungibile, riprovo…», manda una notifica e riprova finché non torna.
+- **Non si arrende mai.** Se la VPN cade o non si accende (rete assente, server che non risponde, Android che chiude il
+  servizio), la riaccende da sola finché non premi «Scollega»: dopo 30 secondi, 1, 2 e 5 minuti, poi ogni 5 minuti per
+  sempre, e in più subito a ogni cambio di rete, allo sblocco dello schermo e all'avvio dell'app. Una sveglia di Android
+  la fa riprovare anche col telefono in tasca. La plancia («La VPN è giù, riprovo») e la notifica dicono quando:
+  «Riprovo fra 5 minuti (alle 14:36)». Si ferma solo se il permesso VPN passa a un'altra app o manca il profilo.
 - Funziona con «VPN sempre attiva» di Android, si riaccende dopo il riavvio del telefono se era accesa e ha il riquadro
-  nelle impostazioni rapide.
+  nelle impostazioni rapide. Nella plancia due riquadri, una volta sola, chiedono di non fermare l'app per risparmiare
+  batteria e spiegano come attivare «VPN sempre attiva»; «Non ora» li chiude per sempre.
 - **Scambio automatico con Tailscale** (si vede solo con Tailscale installato, acceso di base): Android tiene accesa
   una VPN sola, quindi «Collega» chiede a Tailscale di spegnersi e «Scollega» gli chiede di riaccendersi. Se nelle
-  impostazioni VPN di Android Tailscale ha «VPN sempre attiva», lo scambio non può funzionare: va tolta.
+  impostazioni VPN di Android Tailscale ha «VPN sempre attiva», lo scambio non può funzionare: va tolta. Se la VPN cade,
+  prima si riprova la nostra: Tailscale si riaccende solo dopo 10 minuti di tentativi andati male.
 
 **Plancia dei PC**
 - Tutti i PC della rete, aggiornati ogni 30 secondi con l'app aperta, con la ricerca e «N di M PC in linea». Il

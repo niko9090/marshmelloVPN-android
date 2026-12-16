@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.SystemClock
 import io.github.niko9090.marshmellovpn.MarshmelloApp
 import io.github.niko9090.marshmellovpn.core.InboxSchedule
+import io.github.niko9090.marshmellovpn.core.RetryCause
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,6 +30,8 @@ class InboxJob : JobService() {
         job = graph.scope.launch(Dispatchers.IO) {
             val started = SystemClock.elapsedRealtime()
             try {
+                // La VPN voluta ma giù (per esempio Android ha chiuso l'app): ogni giro è anche un tentativo di riaccenderla.
+                runCatching { graph.tunnel.retryNow(RetryCause.Job).join() }
                 if (!graph.store.needsSignIn) runCatching { graph.transfers.check() }
                 while (InboxSchedule.keepRunning(graph.transfers.receivingNow(), SystemClock.elapsedRealtime() - started)) {
                     delay(2_000)

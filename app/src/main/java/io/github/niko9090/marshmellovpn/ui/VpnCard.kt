@@ -63,7 +63,7 @@ fun VpnCard(
     }
     val state = PlanciaText.state(snapshot, now)
     val mood = PlanciaText.mood(state)
-    val up = snapshot.phase == TunnelPhase.Up
+    val up = PlanciaText.toggleStops(snapshot)
     val busy = snapshot.phase == TunnelPhase.Starting || snapshot.phase == TunnelPhase.Stopping
 
     Card(Modifier.fillMaxWidth()) {
@@ -82,7 +82,7 @@ fun VpnCard(
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 colors = if (up) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary) else ButtonDefaults.buttonColors(),
             ) {
-                Text(PlanciaText.buttonText(snapshot.phase), style = MaterialTheme.typography.titleMedium)
+                Text(PlanciaText.buttonText(snapshot), style = MaterialTheme.typography.titleMedium)
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
