@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN per Android
 
-## Non pubblicata
+## 1.7.4
 
 - **L'elenco dei PC si vede solo con la VPN accesa.** Prima la plancia lo chiedeva all'indirizzo pubblico del server,
   e con la VPN spenta mostrava lo stesso gli altri PC «in linea». Ora lo chiede solo attraverso il tunnel, all'indirizzo
