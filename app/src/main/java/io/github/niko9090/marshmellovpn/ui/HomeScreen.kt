@@ -72,6 +72,9 @@ import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.RemoteUpdate
 import io.github.niko9090.marshmellovpn.core.TransferText
 import io.github.niko9090.marshmellovpn.core.TunnelPhase
+import io.github.niko9090.marshmellovpn.core.VpnState
+import java.time.Instant
+import kotlinx.coroutines.delay
 import io.github.niko9090.marshmellovpn.vpn.LogShare
 import io.github.niko9090.marshmellovpn.work.sensitiveClip
 
@@ -127,11 +130,20 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
     val typing by rememberUpdatedState(WindowInsets.isImeVisible)
     val newTexts = texts.filter { it.receivedEpochMs > textsSeenUpTo }
 
-    val vpnUp = snapshot.phase == TunnelPhase.Up
+    // Lo stato vero della VPN (come la parte alta), non solo «tunnel acceso»: decide se da qui i PC si raggiungono.
+    var clock by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            clock = Instant.now()
+        }
+    }
+    val vpnState = PlanciaText.state(snapshot, clock)
+    val vpnUp = snapshot.phase == TunnelPhase.Up && vpnState == VpnState.Collegata
     val user = vm.username
     val remoteUpdates by vm.remoteUpdates.collectAsState()
     @Suppress("UNUSED_VARIABLE") val version = vm.accountVersion // ricompone dopo un cambio di account o di nome
-    val rows = PlanciaModel.withThisDevice(view.rows, vm.myAddress, vpnUp)
+    val rows = PlanciaModel.asSeenFromHere(view.rows, vm.myAddress, vpnState)
     val shown = rows.filter { DashboardModel.matches(it, query) }
 
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -340,7 +352,7 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Plancia dei PC", style = MaterialTheme.typography.titleLarge)
-                        val summary = DashboardModel.summary(rows)
+                        val summary = DashboardModel.summary(rows, connectedHere = vpnUp)
                         if (summary.isNotEmpty()) Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (refreshing) CircularProgressIndicator(Modifier.size(20.dp))

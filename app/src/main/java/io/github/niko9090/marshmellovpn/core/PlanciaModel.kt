@@ -25,6 +25,36 @@ object PlanciaModel {
             ) else r
         }.let { ordered(it) }
 
+    /**
+     * Le righe come le si vede da qui, secondo lo stato vero della VPN del telefono ([state], quello della parte alta),
+     * non solo «tunnel acceso»: un tunnel acceso su un Wi-Fi che blocca WireGuard non porta da nessuna parte.
+     * - Collegata: come [withThisDevice] con la VPN accesa.
+     * - Altrimenti il telefono dice perché non è in linea, e i PC che il server dà in linea restano «In linea sul
+     *   server» ma con [DashboardRow.reachableFromHere] false: da qui adesso non si raggiungono.
+     */
+    fun asSeenFromHere(rows: List<DashboardRow>, myAddress: String, state: VpnState): List<DashboardRow> {
+        val here = state == VpnState.Collegata
+        val mine = withThisDevice(rows, myAddress, here)
+        if (here) return mine
+        return mine.map { r ->
+            when {
+                r.isThisDevice -> r.copy(stateText = notHereText(state))
+                r.connected -> r.copy(stateText = "In linea sul server · da qui non lo raggiungi", reachableFromHere = false)
+                else -> r
+            }
+        }
+    }
+
+    /** Lo stato del telefono nella plancia quando la sua VPN non è collegata. */
+    fun notHereText(state: VpnState): String = when (state) {
+        VpnState.Collegata -> "In linea · sei qui"
+        VpnState.Spenta -> "VPN spenta"
+        VpnState.Collegamento -> "Mi collego…"
+        VpnState.Scollegamento -> "Mi scollego…"
+        VpnState.NonRaggiungibile, VpnState.MaiRisposto -> "Non collegato: il server non risponde"
+        VpnState.Errore -> "Non collegato: errore della VPN"
+    }
+
     /** Questo telefono prima, poi quelli in linea, poi per nome. */
     fun ordered(rows: List<DashboardRow>): List<DashboardRow> =
         rows.sortedWith(

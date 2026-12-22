@@ -1,5 +1,14 @@
 # Novità di marshmelloVPN per Android
 
+## Non pubblicata
+
+- **I PC «in linea» non ingannano più.** La plancia dava «In linea» ai PC collegati al server anche quando la VPN del
+  telefono non era collegata (spenta, o accesa su un Wi-Fi che la blocca e il server non risponde): sembrava di poterli
+  raggiungere e invece no. Ora, finché la tua VPN non è davvero collegata, quei PC hanno il pallino arancione e «In
+  linea sul server · da qui non lo raggiungi», il telefono dice perché non è in linea («Non collegato: il server non
+  risponde», «Mi collego…», «VPN spenta») e in cima c'è «… PC in linea sul server · tu non sei collegato». Anche
+  «Desktop remoto» si accende solo con la VPN collegata davvero.
+
 ## 1.7.2
 
 - **La VPN non si arrende più.** Prima, se cadeva e non tornava su in 4 tentativi (circa 9 minuti), restava spenta con

@@ -40,6 +40,9 @@ import io.github.niko9090.marshmellovpn.data.PendingFile
 private val Online = Color(52, 168, 83)
 private val Offline = Color(170, 170, 170)
 
+/** In linea sul server, ma la VPN del telefono non è collegata: da qui adesso non si raggiunge. */
+private val NotFromHere = Color(214, 140, 0)
+
 /** Una riga della plancia: pallino, nome, indirizzo, stato e ultimo contatto. */
 @Composable
 fun PcRow(
@@ -56,7 +59,12 @@ fun PcRow(
     ) {
         Column {
         Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = if (update != null) 4.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(12.dp).background(if (row.connected) Online else Offline, CircleShape))
+            val dot = when {
+                row.connected && row.reachableFromHere -> Online
+                row.connected -> NotFromHere
+                else -> Offline
+            }
+            Box(Modifier.size(12.dp).background(dot, CircleShape))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(row.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -65,7 +73,7 @@ fun PcRow(
                 val owner = row.owner?.takeIf { !mine && it.isNotEmpty() }?.let { " · account «$it»" } ?: ""
                 Text("${row.address}$owner", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val last = if (row.connected) "" else " · ultimo contatto ${row.lastContactText}"
-                Text(row.stateText + last, style = MaterialTheme.typography.bodySmall, color = if (row.connected) Online else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(row.stateText + last, style = MaterialTheme.typography.bodySmall, color = if (row.connected) dot else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // pulsante rapido: aggiorna marshmelloVPN su quel dispositivo (solo i propri, non questo telefono)
             if (onUpdate != null) {

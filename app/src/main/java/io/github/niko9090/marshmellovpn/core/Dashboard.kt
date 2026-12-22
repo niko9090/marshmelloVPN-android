@@ -32,6 +32,11 @@ data class DashboardRow(
     val deviceName: String = "",
     val owner: String? = null,
     val isThisDevice: Boolean = false,
+    /**
+     * Da questo telefono si arriva al PC adesso: false quando il server lo dà in linea ma la VPN del telefono non è
+     * collegata (spenta, o accesa ma senza risposta dal server, per esempio su un Wi-Fi che la blocca).
+     */
+    val reachableFromHere: Boolean = true,
 ) {
     val device: String get() = deviceName.ifEmpty { name }
 }
@@ -72,10 +77,14 @@ object DashboardModel {
             DashboardView(DashboardStatus.Ok, "", rows)
     }
 
-    /** Riepilogo in cima alla plancia: «6 di 9 PC in linea». */
-    fun summary(rows: List<DashboardRow>): String {
+    /**
+     * Riepilogo in cima alla plancia: «6 di 9 PC in linea». Con la VPN del telefono non collegata ([connectedHere]
+     * false) lo dice: i PC sono in linea sul server, ma da qui non si raggiungono.
+     */
+    fun summary(rows: List<DashboardRow>, connectedHere: Boolean = true): String {
         if (rows.isEmpty()) return ""
-        return "${rows.count { it.connected }} di ${rows.size} PC in linea"
+        val base = "${rows.count { it.connected }} di ${rows.size} PC in linea"
+        return if (connectedHere) base else "$base sul server · tu non sei collegato"
     }
 
     /** Filtro della ricerca: nome mostrato, nome del PC, indirizzo o proprietario. */

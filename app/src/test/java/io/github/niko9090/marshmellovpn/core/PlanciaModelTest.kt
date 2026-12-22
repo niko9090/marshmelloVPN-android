@@ -52,6 +52,32 @@ class PlanciaModelTest {
     }
 
     @Test
+    fun `VPN non collegata - i PC in linea sul server non si raggiungono da qui`() {
+        val rows = DashboardModel.fromDevices(devices(), now, ZoneOffset.UTC).rows
+        val on = PlanciaModel.asSeenFromHere(rows, "10.66.0.7", VpnState.Collegata)
+        assertEquals("In linea · sei qui", on[0].stateText)
+        assertTrue(on.all { it.reachableFromHere })
+        assertEquals("In linea", on.first { it.name == "Fisso" }.stateText)
+
+        // tunnel acceso ma il server non risponde (Wi-Fi che blocca WireGuard)
+        val muto = PlanciaModel.asSeenFromHere(rows, "10.66.0.7", VpnState.MaiRisposto)
+        assertEquals("Pixel 8", muto[0].name)
+        assertFalse(muto[0].connected)
+        assertEquals("Non collegato: il server non risponde", muto[0].stateText)
+        val fisso = muto.first { it.name == "Fisso" }
+        assertTrue(fisso.connected)
+        assertFalse(fisso.reachableFromHere)
+        assertEquals("In linea sul server · da qui non lo raggiungi", fisso.stateText)
+        assertTrue(muto.first { it.name == "zeta" }.reachableFromHere)
+        assertEquals("Non in linea", muto.first { it.name == "zeta" }.stateText)
+
+        assertEquals("VPN spenta", PlanciaModel.asSeenFromHere(rows, "10.66.0.7", VpnState.Spenta)[0].stateText)
+        assertEquals("Mi collego…", PlanciaModel.asSeenFromHere(rows, "10.66.0.7", VpnState.Collegamento)[0].stateText)
+        assertEquals("2 di 5 PC in linea sul server · tu non sei collegato", DashboardModel.summary(muto, connectedHere = false))
+        assertEquals("3 di 5 PC in linea", DashboardModel.summary(on, connectedHere = true))
+    }
+
+    @Test
     fun `di chi è il PC e cosa si può fare`() {
         val rows = PlanciaModel.withThisDevice(DashboardModel.fromDevices(devices(), now).rows, "10.66.0.7", true)
         val me = rows.first { it.name == "Pixel 8" }
