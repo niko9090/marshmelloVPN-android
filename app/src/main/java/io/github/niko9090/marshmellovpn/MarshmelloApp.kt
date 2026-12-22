@@ -80,7 +80,7 @@ class AppGraph(private val app: Application) {
     val accounts = Accounts(store, session)
     val waker = Waker(store, networks, tunnel)
     val transfers = Transfers(app, store, session, notifications, scope)
-    val poller = Poller(store, session, tunnel, transfers, waker, notifications)
+    val poller = Poller(store, session, tunnel, transfers, waker, notifications) { line -> runCatching { logBook.add(line) } }
     val updates = UpdateManager(app, store, notifications)
 
     /**

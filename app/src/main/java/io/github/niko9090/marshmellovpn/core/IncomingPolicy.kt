@@ -23,6 +23,13 @@ object PollSchedule {
     /** In questo giro va riletto l'elenco dei PC? [asked]: l'ha chiesto qualcuno («Aggiorna», ritorno all'app). */
     fun overviewDue(foreground: Boolean, asked: Boolean, lastMs: Long?, nowMs: Long): Boolean =
         asked || lastMs == null || nowMs - lastMs >= overviewEveryMs(foreground) - SLACK_MS
+
+    /** Senza elenco dei PC il nome del telefono (rinominato o tolto da un PC) si controlla così di rado, o quando si chiede. */
+    const val PHONE_CHECK_MS = 10 * 60_000L
+
+    /** Senza elenco dei PC, in questo giro si controlla il telefono fra i dispositivi dell'account? */
+    fun phoneCheckDue(asked: Boolean, lastMs: Long?, nowMs: Long): Boolean =
+        asked || lastMs == null || nowMs - lastMs >= PHONE_CHECK_MS - SLACK_MS
 }
 
 /**

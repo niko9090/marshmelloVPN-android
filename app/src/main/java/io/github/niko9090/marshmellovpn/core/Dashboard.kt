@@ -17,7 +17,8 @@ data class DashboardDevice(
     val owner: String? = null,
 )
 
-enum class DashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error }
+/** [VpnOnly]: l'elenco dei PC si vede solo con la VPN accesa ([PcList]). */
+enum class DashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error, VpnOnly }
 
 /**
  * Una riga della plancia, già in testo italiano. [deviceName] è il nome del PC nella VPN (serve per inviargli file),

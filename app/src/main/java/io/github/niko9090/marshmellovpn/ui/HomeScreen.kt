@@ -66,6 +66,7 @@ import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.FileModel
 import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.PlanciaModel
+import io.github.niko9090.marshmellovpn.core.PcList
 import io.github.niko9090.marshmellovpn.core.PhoneTips
 import io.github.niko9090.marshmellovpn.core.PlanciaText
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
@@ -371,7 +372,9 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
             if (view.message.isNotEmpty()) {
                 item {
                     Column {
-                        Text(view.message, color = if (view.status == DashboardStatus.Empty) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                        // «Si vede solo con la VPN accesa» non è un errore: il pulsante per collegarsi è già lì sopra.
+                        val quiet = view.status == DashboardStatus.Empty || view.status == DashboardStatus.VpnOnly
+                        Text(view.message, color = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
                         if (view.status == DashboardStatus.NotSignedIn) {
                             Button(onClick = { vm.changingAccount = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Accedi…") }
                         }
@@ -433,7 +436,11 @@ fun HomeScreen(vm: AppViewModel, onConnect: () -> Unit, onImport: () -> Unit) {
         PickPcDialog(
             title = "A quale PC mando $what?",
             rows = targets,
-            emptyText = if (vm.hasAccount) "Nessun PC del tuo account nella plancia." else "Per inviare ai PC serve l'accesso all'account.",
+            emptyText = when {
+                !vm.hasAccount -> "Per inviare ai PC serve l'accesso all'account."
+                view.status == DashboardStatus.VpnOnly -> PcList.VPN_ONLY_TEXT
+                else -> "Nessun PC del tuo account nella plancia."
+            },
             onPick = { row ->
                 if (share.uris.isNotEmpty()) vm.sendFiles(row, share.uris)
                 else share.text?.let { text -> dialog = HomeDialog.SendText(row, text) }

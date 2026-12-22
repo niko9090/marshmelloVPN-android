@@ -33,13 +33,13 @@ import javax.net.SocketFactory
  * Le chiamate HTTP del contratto rdpm-sync che servono all'app (stessi percorsi, JSON e intestazioni del client Windows).
  * Bloccanti: si chiamano fuori dal thread principale. Nessuna logica di accesso qui (vedi [AccountSession]).
  */
-class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
+class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp(), quickSeconds: Long = 20) {
     val baseUrl: String = ServerUrl.normalize(baseUrl)
     private val base: HttpUrl = this.baseUrl.toHttpUrl()
 
     /** Da dove passerebbe adesso una richiesta a questo server: [CleartextRoute.Tunnel] anche per ogni «https://». */
     fun route(): CleartextRoute = if (base.isHttps) CleartextRoute.Tunnel else cleartextRoute(base.host)
-    private val quick: OkHttpClient = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+    private val quick: OkHttpClient = http.newBuilder().callTimeout(quickSeconds, TimeUnit.SECONDS).build()
     /**
      * Per i file: nessun limite alla durata della chiamata (un file grande su una rete lenta può volerci ore), ma una
      * connessione ferma per 2 minuti si chiude.
@@ -84,6 +84,19 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
             val u = runCatching { ServerUrl.normalize(url).toHttpUrl() }.getOrNull() ?: return false
             return u.isHttps || cleartextRoute(u.host) == CleartextRoute.Tunnel
         }
+
+        /**
+         * Per l'indirizzo interno del server, dentro il tunnel ([PcList]): attese brevi, perché un tunnel che non porta
+         * da nessuna parte non deve fermare il giro (file e testi in arrivo aspettano dietro).
+         */
+        fun insideHttp(): OkHttpClient = defaultHttp().newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .build()
+
+        /** Quanto dura al massimo una chiamata all'indirizzo interno ([insideHttp]). */
+        const val INSIDE_CALL_SECONDS = 8L
 
         fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -196,7 +209,9 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
 
     /**
      * Tutti i PC della VPN e, in più, l'indirizzo che il server ha adesso nella sua rete (`lanEndpoint` della stessa
-     * risposta, vedi [ServerLan]; vuoto con un server che non lo pubblica).
+     * risposta, vedi [ServerLan]; vuoto con un server che non lo pubblica) e `vpnRequired` (rdpm-sync 1.6.0: vero quando
+     * la richiesta non arriva dalla VPN, e allora l'elenco è vuoto; null con un server vecchio). L'elenco vale solo
+     * dall'indirizzo interno ([PcList]).
      */
     fun overviewWithLan(token: String): VpnOverview {
         send(quick, request("v1/vpn/overview", token).get().build()).use { r ->
@@ -214,7 +229,8 @@ class SyncClient(baseUrl: String, http: OkHttpClient = defaultHttp()) {
                         owner = d.str("owner")?.takeIf { it.isNotEmpty() },
                     )
                 }
-                return VpnOverview(list, ServerLan.normalize(root.str("lanEndpoint")))
+                val vpnRequired = (root["vpnRequired"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+                return VpnOverview(list, ServerLan.normalize(root.str("lanEndpoint")), vpnRequired)
             } catch (e: SyncServerException) {
                 throw e
             } catch (e: Exception) {
@@ -552,8 +568,11 @@ class StreamBody(
     }
 }
 
-/** La risposta di `GET /v1/vpn/overview`: i PC e l'indirizzo del server nella sua rete adesso (vuoto se non lo pubblica). */
-data class VpnOverview(val devices: List<DashboardDevice>, val lanEndpoint: String = "")
+/**
+ * La risposta di `GET /v1/vpn/overview`: i PC, l'indirizzo del server nella sua rete adesso (vuoto se non lo pubblica) e
+ * [vpnRequired] (true: la richiesta non è arrivata dalla VPN e l'elenco è vuoto; null con un server prima della 1.6.0).
+ */
+data class VpnOverview(val devices: List<DashboardDevice>, val lanEndpoint: String = "", val vpnRequired: Boolean? = null)
 
 /** Un dispositivo VPN del proprio account, come lo elenca il server. */
 data class VpnDevice(val name: String, val address: String, val publicKey: String)

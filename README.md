@@ -96,6 +96,9 @@ cifrati con il Keystore di Android (AES-256-GCM), e non finiscono nei backup.
 **Plancia dei PC**
 - Tutti i PC della rete, aggiornati ogni 30 secondi con l'app aperta, con la ricerca e «N di M PC in linea». Il
   telefono è in cima («In linea · sei qui»).
+- L'elenco si vede solo con la VPN accesa: l'app lo chiede al server attraverso il tunnel, al suo indirizzo interno
+  (di base `http://10.66.0.1:8787`), e mai da Internet. Con la VPN spenta la plancia dice «L'elenco dei PC si vede solo
+  con la VPN accesa.» e sopra c'è «Collega». L'indirizzo del server nella sua rete invece si aggiorna anche a VPN spenta.
 - Tocca un PC: **Desktop remoto** (con l'app «Windows App» di Microsoft), **Invia file…**, **Invia testo…** (già pieno
   con quello che hai copiato), **Accendi**, **Copia indirizzo**, **Rinomina…** e **Togli dalla rete…** (PC del tuo
   account), **Avvisami quando si accende o si spegne**.

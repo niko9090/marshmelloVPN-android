@@ -1,5 +1,20 @@
 # Novità di marshmelloVPN per Android
 
+## Non pubblicata
+
+- **L'elenco dei PC si vede solo con la VPN accesa.** Prima la plancia lo chiedeva all'indirizzo pubblico del server,
+  e con la VPN spenta mostrava lo stesso gli altri PC «in linea». Ora lo chiede solo attraverso il tunnel, all'indirizzo
+  interno del server (di base `http://10.66.0.1:8787`, o quello interno del file di configurazione se è nella rete della
+  VPN), con attese brevi. Con la VPN spenta, o se l'indirizzo interno non risponde, la plancia dice «L'elenco dei PC si
+  vede solo con la VPN accesa.» e il pulsante «Collega» è lì sopra; mai un ripiego sull'indirizzo pubblico. Lo stesso
+  per la scelta del PC quando condividi un file da un'altra app.
+  - Con il server nuovo (rdpm-sync 1.6.0), se dall'indirizzo interno risponde come da Internet, nel registro c'è «il
+    server non riconosce la VPN». Con il server di adesso funziona tutto come prima, a VPN accesa.
+  - Gli avvisi «in linea / non più in linea» dei PC seguiti si aggiornano solo con l'elenco: a VPN spenta niente falsi
+    «non più in linea».
+  - Restano anche a VPN spenta l'indirizzo del server nella sua rete (che si aggiorna da solo) e il controllo del nome del
+    telefono (rinominato o tolto da un PC), che ora si fa ogni 10 minuti sui dispositivi del tuo account.
+
 ## 1.7.3
 
 - **Il Wi-Fi del lavoro non blocca più la VPN.** Su certe reti aziendali WireGuard in UDP si aggancia e dopo pochi
