@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN per Android
 
-## Non pubblicata
+## 1.7.3
 
 - **Il Wi-Fi del lavoro non blocca più la VPN.** Su certe reti aziendali WireGuard in UDP si aggancia e dopo pochi
   secondi viene bloccato: l'app aspettava 5 minuti, ricominciava dall'UDP, si riagganciava e restava di nuovo muta, tutto
