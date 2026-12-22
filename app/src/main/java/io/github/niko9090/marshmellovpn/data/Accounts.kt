@@ -6,6 +6,7 @@ import io.github.niko9090.marshmellovpn.core.DeviceNames
 import io.github.niko9090.marshmellovpn.core.ImportKind
 import io.github.niko9090.marshmellovpn.core.ImportSummary
 import io.github.niko9090.marshmellovpn.core.OldRegistration
+import io.github.niko9090.marshmellovpn.core.PcList
 import io.github.niko9090.marshmellovpn.core.RdpmConfigFile
 import io.github.niko9090.marshmellovpn.core.ServerUrl
 import io.github.niko9090.marshmellovpn.core.SyncClient
@@ -69,13 +70,16 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         }
         val inside = insideText.takeIf { it.isNotBlank() }?.let { runCatching { ServerUrl.requireAllowed(it) }.getOrNull() }
             ?.takeIf { it != url } ?: ""
+        // Senza file, per lo stesso server del profilo di adesso, il ripiego è l'indirizzo di base nel tunnel (10.66.0.1).
+        // Si salva solo quello del file: quello di base si ricava ogni volta dal profilo.
+        val fallback = PcList.signInFallback(inside, store.serverUrl, url, store.profile)
         try {
             signInVia(SyncClient(url), req, name, url, inside)
         } catch (e: SyncUnreachableException) {
             // Da casa l'indirizzo pubblico può non rispondere (router senza «hairpin NAT»): con la VPN accesa si passa
             // dall'indirizzo interno, ma come principale si salva sempre quello pubblico.
-            if (!e.nothingSent() || inside.isEmpty() || !SyncClient.insideUsable(inside)) throw e
-            signInVia(SyncClient(inside), req, name, url, inside)
+            if (!e.nothingSent() || fallback.isEmpty() || !SyncClient.insideUsable(fallback)) throw e
+            signInVia(SyncClient(fallback), req, name, url, inside)
         }
     }
 
@@ -130,12 +134,14 @@ class Accounts(private val store: Store, private val session: AccountSession) {
         val user = store.username
         val name = store.profile?.deviceName ?: "Telefono"
         val inside = store.serverUrlInside
+        // Lo stesso server del profilo: senza file il ripiego è l'indirizzo di base nel tunnel.
+        val fallback = store.insideFallback
         val secret = SyncCrypto.authSecret(user, password)
         val token = try {
             SyncClient(url).login(user, secret, name)
         } catch (e: SyncUnreachableException) {
-            if (!e.nothingSent() || inside.isBlank() || !SyncClient.insideUsable(inside)) throw e
-            SyncClient(inside).login(user, secret, name)
+            if (!e.nothingSent() || fallback.isBlank() || !SyncClient.insideUsable(fallback)) throw e
+            SyncClient(fallback).login(user, secret, name)
         }
         store.saveAccount(url, user, password, token, inside)
         session.forget()

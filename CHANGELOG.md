@@ -1,5 +1,16 @@
 # Novità di marshmelloVPN per Android
 
+## Non pubblicata
+
+- **L'indirizzo interno del server anche senza file di configurazione.** Da casa l'indirizzo pubblico del server può non
+  rispondere (router senza «hairpin NAT»): con la VPN accesa l'app ripiegava sull'indirizzo interno, ma solo se l'avevi
+  avuto dal file di configurazione. Ora, se nel file non c'era o hai fatto l'accesso solo con utente e password, usa
+  quello di base dentro il tunnel (`http://10.66.0.1:8787`, il primo indirizzo della rete della VPN del profilo) per
+  l'accesso di nuovo, l'invio e la ricezione di file e i messaggi.
+  - Vale solo con la VPN accesa: un indirizzo «http://» parte sempre e solo attraverso il tunnel. Al primo accesso, prima
+    di avere la VPN, non c'è ripiego; e quello di base si usa solo per il server dell'account di adesso.
+  - Un indirizzo interno preso dal file resta com'è: se è della rete di casa o pubblico, in chiaro non parte, come prima.
+
 ## 1.7.4
 
 - **L'elenco dei PC si vede solo con la VPN accesa.** Prima la plancia lo chiedeva all'indirizzo pubblico del server,

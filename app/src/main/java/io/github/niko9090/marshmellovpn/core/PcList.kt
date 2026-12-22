@@ -36,6 +36,30 @@ object PcList {
         return ServerUrl.normalize("http://$server:$INSIDE_PORT")
     }
 
+    /**
+     * L'indirizzo interno per il ripiego di accesso, file e testi quando l'indirizzo pubblico non risponde: quello salvato
+     * ([configured], dal file di configurazione) com'è, oppure, se manca, quello di base dentro il tunnel ricavato da
+     * [profile] ([insideUrl]). Senza profilo con un indirizzo (primo accesso) o con un profilo senza account niente
+     * ripiego: non c'è un tunnel nostro. Se poi si usa lo decide sempre [SyncClient.insideUsable] (un «http://» solo dal
+     * tunnel acceso).
+     */
+    fun insideFallback(configured: String, profile: VpnProfile?): String {
+        if (configured.isNotBlank()) return configured
+        if (profile == null || profile.manual || IpText.parseIpv4(DashboardModel.stripMask(profile.address)) == null) return ""
+        return insideUrl("", profile.address, profile.allowedIPs)
+    }
+
+    /**
+     * Il ripiego dell'accesso verso [url]: quello del file ([fromFile]) se c'è; altrimenti quello di base, ma solo se
+     * [url] è lo stesso server dell'account di adesso ([currentServer]) e del suo profilo: il 10.66.0.1 del tunnel acceso
+     * è di quel server, non di un altro.
+     */
+    fun signInFallback(fromFile: String, currentServer: String, url: String, profile: VpnProfile?): String {
+        if (fromFile.isNotBlank()) return fromFile
+        val same = runCatching { ServerUrl.normalize(currentServer) == ServerUrl.normalize(url) }.getOrDefault(false)
+        return if (same) insideFallback("", profile) else ""
+    }
+
     /** La rete della VPN in CIDR: la voce di [allowedIPs] (da /8 a /30) che contiene il telefono, o la sua /24. */
     fun vpnNetwork(phoneAddress: String, allowedIPs: String): String? {
         val phone = IpText.parseIpv4(DashboardModel.stripMask(phoneAddress)) ?: return null

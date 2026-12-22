@@ -31,11 +31,11 @@ Hai tre strade:
 
 Per accedere o registrarsi serve l'indirizzo del server con `https://`; con `http://` l'app risponde «Usa l'indirizzo
 https del server: quello http funziona solo con la VPN accesa.». `http://` (senza cifratura) si usa solo dentro la VPN
-accesa, verso un IP della rete della VPN o di casa che passa dal tunnel: è l'indirizzo interno del server dal file di
-configurazione (per esempio `http://10.66.0.1:8787`), che serve di ripiego quando quello pubblico non risponde
-(succede da casa con i router senza «hairpin NAT»). Fuori dal tunnel una richiesta `http://` non parte mai, neanche
-sul Wi-Fi di casa (l'app non può sapere se è davvero casa), e l'app dice «Server raggiungibile solo con la VPN
-accesa».
+accesa, verso un IP della rete della VPN o di casa che passa dal tunnel: è l'indirizzo interno del server, quello del
+file di configurazione o, se manca, quello di base `http://10.66.0.1:8787` (il primo della rete della VPN), che serve di
+ripiego quando quello pubblico non risponde (succede da casa con i router senza «hairpin NAT»). Fuori dal tunnel una
+richiesta `http://` non parte mai, neanche sul Wi-Fi di casa (l'app non può sapere se è davvero casa), e l'app dice
+«Server raggiungibile solo con la VPN accesa».
 
 Il nome del telefono nella rete viene dal modello (per esempio «Pixel 8») e si può cambiare. Se nel tuo account c'è
 già un dispositivo con lo stesso nome (per esempio un altro telefono uguale in famiglia), marshmelloVPN non lo

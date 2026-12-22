@@ -7,6 +7,12 @@ interface AccountVault {
 
     /** L'indirizzo «http://» del server dentro il tunnel: solo ripiego, con la VPN accesa, se il principale non risponde. */
     val serverUrlInside: String get() = ""
+
+    /**
+     * L'indirizzo interno da usare davvero per il ripiego: [serverUrlInside] o, se manca (accesso senza file), quello di
+     * base dentro il tunnel ([PcList.insideFallback]).
+     */
+    val insideFallback: String get() = serverUrlInside
     val username: String
 
     /** La password in chiaro (null se manca o non si decifra più). */
@@ -51,11 +57,12 @@ class AccountSession(
     }
 
     /**
-     * Il client dell'indirizzo interno: solo se c'è, è diverso dal principale e adesso una richiesta può partire
-     * (per un «http://»: tunnel acceso e indirizzo dentro le sue reti, vedi [CleartextPolicy]).
+     * Il client dell'indirizzo interno ([AccountVault.insideFallback]: quello salvato o, senza file, quello di base nel
+     * tunnel): solo se c'è, è diverso dal principale e adesso una richiesta può partire (per un «http://»: tunnel acceso e
+     * indirizzo dentro le sue reti, vedi [CleartextPolicy]).
      */
     fun insideClient(): SyncClient? = synchronized(lock) {
-        val url = vault.serverUrlInside.takeIf { it.isNotBlank() }?.let { runCatching { ServerUrl.normalize(it) }.getOrNull() }
+        val url = vault.insideFallback.takeIf { it.isNotBlank() }?.let { runCatching { ServerUrl.normalize(it) }.getOrNull() }
             ?: return null
         if (url == runCatching { ServerUrl.normalize(vault.serverUrl) }.getOrNull()) return null
         if (!SyncClient.insideUsable(url)) return null

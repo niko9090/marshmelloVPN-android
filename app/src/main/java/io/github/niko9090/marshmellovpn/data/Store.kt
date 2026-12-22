@@ -8,6 +8,7 @@ import io.github.niko9090.marshmellovpn.core.FileParts
 import io.github.niko9090.marshmellovpn.core.FollowList
 import io.github.niko9090.marshmellovpn.core.KeyRead
 import io.github.niko9090.marshmellovpn.core.KnownPeers
+import io.github.niko9090.marshmellovpn.core.PcList
 import io.github.niko9090.marshmellovpn.core.ReceivedTexts
 import io.github.niko9090.marshmellovpn.core.TransferRecord
 import io.github.niko9090.marshmellovpn.core.VpnProfile
@@ -38,6 +39,9 @@ class Store(context: Context, private val box: SecretBox = SecretBox()) : Accoun
 
     /** Indirizzo «http://» del server dentro il tunnel (dal file di configurazione): solo ripiego con la VPN accesa. */
     override val serverUrlInside: String get() = prefs.getString(K_SERVER_INSIDE, "") ?: ""
+
+    /** Senza indirizzo interno dal file, quello di base dentro il tunnel del profilo (http://10.66.0.1:8787). */
+    override val insideFallback: String get() = serverUrlInside.ifBlank { PcList.insideFallback("", profile) }
 
     override fun password(): String? = box.decrypt(prefs.getString(K_PASSWORD, null))
 
