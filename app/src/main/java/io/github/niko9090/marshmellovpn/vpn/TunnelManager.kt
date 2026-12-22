@@ -241,6 +241,18 @@ class TunnelManager(
 
     /** Cambi della rete di sicurezza fatti di fila senza un handshake su nessun modo (vedi [LinkPolicy.attemptTimeout]). */
     @Volatile private var togglesWithoutHandshake = 0
+
+    /**
+     * Le reti locali (sottorete e router, senza l'id di Android che cambia a ogni collegamento) dove l'UDP pubblico si
+     * aggancia e poi si zittisce ([LinkPolicy.udpSilenced]), con l'ora: lì si parte dal relay per [LinkPolicy.FRAGILE_MS].
+     */
+    private val fragileNetworks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun fragileKey(locals: List<LocalNet>): String =
+        locals.map { "${it.subnet}/${it.gateway}" }.sorted().joinToString("|")
+
+    private fun udpFragile(locals: List<LocalNet>, now: Long = System.currentTimeMillis()): Boolean =
+        locals.isNotEmpty() && LinkPolicy.stillFragile(fragileNetworks[fragileKey(locals)], now)
     /**
      * Quando è finito l'ultimo cambio di profilo fatto con il tunnel già su, o l'ultimo collegamento subito dopo un nostro
      * spegnimento (non un primo collegamento a freddo): vedi [LateClose].
@@ -1051,8 +1063,13 @@ class TunnelManager(
         }
         udpAnswering = LinkPolicy.udpAnswers(current, seen, hs?.let { now - it })
         val keepalive = b.persistentKeepalive > 0
-        val order = order(b)
         val startOver = LinkPolicy.shouldStartOver(seen, hs?.let { now - it }, keepalive)
+        // UDP pubblico agganciato e poi muto su un Wi-Fi o un cavo: la rete blocca WireGuard dopo l'handshake. La segno,
+        // così l'ordine qui sotto parte dal relay invece di rifare l'UDP (e altri 5 minuti muti) per sempre.
+        val locals = networks.current()
+        val fragileNow = LinkPolicy.udpSilenced(startOver, current, locals.isNotEmpty()) && relayUrl != null && relay.available
+        if (fragileNow) fragileNetworks[fragileKey(locals)] = now
+        val order = order(b)
         // «Sempre via HTTPS» in UDP col relay di nuovo disponibile (dopo l'ora di esclusione, un guasto): si torna al relay
         // anche con un handshake.
         val backToRelay = LinkPolicy.backToRelay(
@@ -1082,7 +1099,7 @@ class TunnelManager(
             if (base == null || !isUp || appliedAt != observed) return@withLock
             when {
                 startOver -> {
-                    log(LinkText.SILENCE)
+                    log(if (fragileNow) LinkText.UDP_FRAGILE else LinkText.SILENCE)
                     togglesWithoutHandshake = 0
                 }
                 target == LinkMode.Relay && backToRelay && seen -> togglesWithoutHandshake = 0
@@ -1100,6 +1117,7 @@ class TunnelManager(
             lanHint = EndpointPolicy.lanAsLastResort(VpnEndpointChoice.onServerLan(b.lanEndpoint, networks.addresses()), home),
             relay = relayAllowed,
             alwaysRelay = store.relayAlways,
+            udpFragile = udpFragile(networks.current()),
         )
 
     /**
@@ -1280,6 +1298,7 @@ class TunnelManager(
                 lanHint = EndpointPolicy.lanAsLastResort(hint, checked),
                 relay = relayUrl != null && relay.available,
                 alwaysRelay = store.relayAlways,
+                udpFragile = udpFragile(locals),
             ).first()
             val path = if (first == LinkMode.Relay) resolveRelay() else null
             ensureActive()

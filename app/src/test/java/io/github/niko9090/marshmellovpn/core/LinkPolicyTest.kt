@@ -490,4 +490,26 @@ class LinkPolicyTest {
         assertFalse("server zitto da 5 minuti", LinkPolicy.udpAnswers(Public, handshakeSeen = true, sinceHandshakeMs = LinkPolicy.SILENCE_MS))
         assertFalse(LinkPolicy.udpAnswers(Public, handshakeSeen = true, sinceHandshakeMs = null))
     }
+
+    @Test
+    fun `Wi-Fi che blocca WireGuard dopo l'handshake - si parte dal relay`() {
+        // UDP pubblico agganciato e poi muto per 5 minuti su un Wi-Fi: la rete va segnata
+        assertTrue(LinkPolicy.udpSilenced(startOver = true, current = LinkMode.Public, hasLocalNetwork = true))
+        // sui dati mobili, col relay o con l'endpoint di casa no; e senza silenzio nemmeno
+        assertFalse(LinkPolicy.udpSilenced(startOver = true, current = LinkMode.Public, hasLocalNetwork = false))
+        assertFalse(LinkPolicy.udpSilenced(startOver = true, current = LinkMode.Relay, hasLocalNetwork = true))
+        assertFalse(LinkPolicy.udpSilenced(startOver = true, current = LinkMode.Lan, hasLocalNetwork = true))
+        assertFalse(LinkPolicy.udpSilenced(startOver = false, current = LinkMode.Public, hasLocalNetwork = true))
+
+        val fragile = LinkPolicy.order(inside = false, hasLan = true, lanHint = true, relay = true, alwaysRelay = false, udpFragile = true)
+        assertEquals(listOf(LinkMode.Relay, LinkMode.Public, LinkMode.Lan), fragile)
+        // senza relay, o in casa, l'ordine resta quello di sempre
+        assertEquals(order(relay = false), LinkPolicy.order(inside = false, hasLan = true, lanHint = true, relay = false, alwaysRelay = false, udpFragile = true))
+        assertEquals(order(inside = true), LinkPolicy.order(inside = true, hasLan = true, lanHint = true, relay = true, alwaysRelay = false, udpFragile = true))
+
+        // la rete resta segnata per 12 ore
+        assertTrue(LinkPolicy.stillFragile(1_000L, 1_000L + LinkPolicy.FRAGILE_MS - 1))
+        assertFalse(LinkPolicy.stillFragile(1_000L, 1_000L + LinkPolicy.FRAGILE_MS))
+        assertFalse(LinkPolicy.stillFragile(null, 1_000L))
+    }
 }

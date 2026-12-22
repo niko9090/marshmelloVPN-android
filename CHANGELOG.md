@@ -2,6 +2,10 @@
 
 ## Non pubblicata
 
+- **Il Wi-Fi del lavoro non blocca più la VPN.** Su certe reti aziendali WireGuard in UDP si aggancia e dopo pochi
+  secondi viene bloccato: l'app aspettava 5 minuti, ricominciava dall'UDP, si riagganciava e restava di nuovo muta, tutto
+  il giorno, senza mai passare al collegamento via HTTPS. Ora alla prima volta che succede su un Wi-Fi (o un cavo) passa
+  via HTTPS e su quella rete parte da lì per 12 ore. Sui dati mobili e a casa non cambia niente.
 - **I PC «in linea» non ingannano più.** La plancia dava «In linea» ai PC collegati al server anche quando la VPN del
   telefono non era collegata (spenta, o accesa su un Wi-Fi che la blocca e il server non risponde): sembrava di poterli
   raggiungere e invece no. Ora, finché la tua VPN non è davvero collegata, quei PC hanno il pallino arancione e «In

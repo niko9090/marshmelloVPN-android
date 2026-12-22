@@ -83,8 +83,21 @@ object LinkPolicy {
      * @param relay il relay si può provare (indirizzo noto e server che non ha detto di non averlo)
      * @param alwaysRelay «Collegamento: sempre via HTTPS»: solo il relay, se si può
      */
-    fun order(inside: Boolean, hasLan: Boolean, lanHint: Boolean, relay: Boolean, alwaysRelay: Boolean): List<LinkMode> {
+    fun order(
+        inside: Boolean,
+        hasLan: Boolean,
+        lanHint: Boolean,
+        relay: Boolean,
+        alwaysRelay: Boolean,
+        udpFragile: Boolean = false,
+    ): List<LinkMode> {
         if (alwaysRelay && relay) return listOf(LinkMode.Relay)
+        // Rete dove l'UDP pubblico si aggancia e poi si zittisce ([udpSilenced]): si parte dal relay, poi il resto.
+        if (udpFragile && relay && !inside) return buildList {
+            add(LinkMode.Relay)
+            add(LinkMode.Public)
+            if (hasLan && lanHint) add(LinkMode.Lan)
+        }
         return buildList {
             if (inside && hasLan) {
                 add(LinkMode.Lan)
@@ -138,6 +151,25 @@ object LinkPolicy {
      */
     fun shouldStartOver(handshakeSeen: Boolean, sinceHandshakeMs: Long?, keepalive: Boolean): Boolean =
         handshakeSeen && keepalive && sinceHandshakeMs != null && sinceHandshakeMs >= SILENCE_MS
+
+    /**
+     * Quanto si ricorda una rete dove l'UDP pubblico «si aggancia e poi si zittisce» ([udpSilenced]): su quella rete si
+     * parte dal relay per 12 ore (una giornata di lavoro), poi si riprova l'UDP.
+     */
+    const val FRAGILE_MS = 12 * 3_600_000L
+
+    /**
+     * Il server non risponde da 5 minuti ([shouldStartOver]) mentre si era in UDP pubblico, dopo un handshake riuscito:
+     * è il segno di una rete (il Wi-Fi di un'azienda) che lascia passare l'handshake di WireGuard e poi lo blocca. Lì
+     * ricominciare dall'UDP vuol dire un altro handshake e altri 5 minuti muti, per sempre, senza mai arrivare al relay
+     * (registro del 16-22/12 sul Wi-Fi del lavoro). Solo con una rete locale (Wi-Fi o cavo: [hasLocalNetwork]): sui
+     * dati mobili un silenzio è di solito il campo che manca.
+     */
+    fun udpSilenced(startOver: Boolean, current: LinkMode, hasLocalNetwork: Boolean): Boolean =
+        startOver && current == LinkMode.Public && hasLocalNetwork
+
+    /** La rete segnata da [udpSilenced] alle [markedAt] vale ancora adesso ([now]). */
+    fun stillFragile(markedAt: Long?, now: Long): Boolean = markedAt != null && now - markedAt < FRAGILE_MS
 
     /** Quanto aspettare dopo un cambio delle reti locali prima di decidere: [NETWORK_CHANGE_DELAY_MS] con qualsiasi modo. */
     @Suppress("UNUSED_PARAMETER")
@@ -296,6 +328,8 @@ object AllowedIps {
 object LinkText {
     const val SILENCE = "Il server non risponde da 5 minuti: scelgo di nuovo il collegamento dall'inizio."
     const val NETWORK_CHANGED = "La rete è cambiata: scelgo di nuovo il collegamento dall'inizio."
+    const val UDP_FRAGILE = "Su questa rete WireGuard in UDP si aggancia e poi resta muto: passo via HTTPS, e su questa " +
+        "rete parto da lì per 12 ore."
 
     /** Il server pubblica un altro indirizzo nella sua rete ([ServerLan]): la prova di casa si rifà con quello. */
     fun serverMoved(lanEndpoint: String): String =
