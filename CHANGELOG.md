@@ -1,6 +1,6 @@
 # Novità di marshmelloVPN per Android
 
-## Non pubblicata
+## 1.7.5
 
 - **L'indirizzo interno del server anche senza file di configurazione.** Da casa l'indirizzo pubblico del server può non
   rispondere (router senza «hairpin NAT»): con la VPN accesa l'app ripiegava sull'indirizzo interno, ma solo se l'avevi
